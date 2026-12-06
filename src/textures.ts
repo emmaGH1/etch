@@ -1,0 +1,643 @@
+import * as THREE from 'three';
+
+export const PAL = {
+  obsidian: '#121212',
+  lime: '#B9FF39',
+  emerald: '#154538',
+  gold: '#D9B85E',
+  cream: '#F7F6F2',
+  terracotta: '#99472F',
+  navy: '#1b2547',
+  ink: '#17121d',
+  concrete: '#d9c6a5',
+  copper: '#e0873d',
+};
+
+/** Deterministic PRNG so every capture is identical. */
+export function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function cnv(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  return [c, ctx];
+}
+
+export function toTex(c: HTMLCanvasElement, opts: { repeat?: boolean; srgb?: boolean } = {}): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(c);
+  if (opts.repeat !== false) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  } else {
+    t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  }
+  t.colorSpace = opts.srgb === false ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  return t;
+}
+
+function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+/** Pixel-exact X Layer `X ||` mark, measured from the official banner:
+ *  5 squares on a 3×3 grid (pitch s) + two bars beside the right column rows. */
+export function drawXMark(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  s: number,
+  color: string,
+  opts: { bars?: boolean; barAlpha?: [number, number]; barColor?: string } = {},
+) {
+  const gap = s * 0.035;
+  const r = s * 0.06;
+  ctx.fillStyle = color;
+  const cells: [number, number][] = [
+    [0, 0],
+    [2, 0],
+    [1, 1],
+    [0, 2],
+    [2, 2],
+  ];
+  for (const [cx, cy] of cells) {
+    rrect(ctx, x + cx * s + gap / 2, y + cy * s + gap / 2, s - gap, s - gap, r);
+    ctx.fill();
+  }
+  if (opts.bars) {
+    const [a1, a2] = opts.barAlpha ?? [1, 1];
+    ctx.fillStyle = opts.barColor ?? color;
+    for (const row of [0, 2]) {
+      ctx.globalAlpha = a1;
+      rrect(ctx, x + 3.18 * s, y + row * s + gap / 2, 0.39 * s, s - gap, r * 0.6);
+      ctx.fill();
+      ctx.globalAlpha = a2;
+      rrect(ctx, x + 3.7 * s, y + row * s + gap / 2, 0.165 * s, s - gap, r * 0.5);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+export const XMARK_W = 3.87; // in units of s (with bars)
+
+function grain(ctx: CanvasRenderingContext2D, w: number, h: number, amt: number, seed: number) {
+  const r = rng(seed);
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (r() - 0.5) * amt;
+    d[i] += n;
+    d[i + 1] += n * 0.95;
+    d[i + 2] += n * 0.85;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Tileable blob painted with wrap-around so the texture repeats seamlessly. */
+function wrapBlob(ctx: CanvasRenderingContext2D, w: number, h: number, x: number, y: number, rad: number, col: string) {
+  for (const ox of [-w, 0, w])
+    for (const oy of [-h, 0, h]) {
+      const g = ctx.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad);
+      g.addColorStop(0, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2);
+    }
+}
+
+/** Weathered warm poured concrete with expansion seams, cracks and grain. 1 tile = 8 world units. */
+export function paintConcrete(ctx: CanvasRenderingContext2D, w: number, h: number, seed = 7, seams = true) {
+  const r = rng(seed);
+  ctx.fillStyle = PAL.concrete;
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 90; i++) {
+    const dark = r() < 0.55;
+    wrapBlob(
+      ctx,
+      w,
+      h,
+      r() * w,
+      r() * h,
+      30 + r() * 140,
+      dark ? `rgba(120,92,64,${0.04 + r() * 0.07})` : `rgba(255,244,222,${0.05 + r() * 0.08})`,
+    );
+  }
+  // pour-lift streaks
+  ctx.globalAlpha = 0.05;
+  for (let i = 0; i < 40; i++) {
+    ctx.fillStyle = r() < 0.5 ? '#7a5a3c' : '#fff3dc';
+    ctx.fillRect(0, r() * h, w, 1 + r() * 3);
+  }
+  ctx.globalAlpha = 1;
+  // pebbles / aggregate
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = r() < 0.5 ? 'rgba(110,86,60,0.35)' : 'rgba(255,248,232,0.45)';
+    const s = 1 + r() * 2.2;
+    ctx.fillRect(r() * w, r() * h, s, s);
+  }
+  // hairline cracks
+  ctx.strokeStyle = 'rgba(92,70,52,0.35)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 7; i++) {
+    let x = r() * w;
+    let y = r() * h;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    for (let k = 0; k < 10; k++) {
+      x += (r() - 0.5) * 34;
+      y += (r() - 0.3) * 26;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  if (seams) {
+    const step = w / 2;
+    for (let k = 0; k <= 2; k++) {
+      const p = k * step;
+      ctx.fillStyle = 'rgba(86,64,46,0.55)';
+      ctx.fillRect(p - 2, 0, 3, h);
+      ctx.fillRect(0, p - 2, w, 3);
+      ctx.fillStyle = 'rgba(255,246,226,0.55)';
+      ctx.fillRect(p + 1, 0, 1, h);
+      ctx.fillRect(0, p + 1, w, 1);
+    }
+  }
+  grain(ctx, w, h, 16, seed + 1);
+}
+
+export function concreteTex(): THREE.CanvasTexture {
+  const [c, ctx] = cnv(1024, 1024);
+  paintConcrete(ctx, 1024, 1024, 7, true);
+  return toTex(c);
+}
+
+/** Dark-teal irregular stone paving (tileable voronoi). */
+export function tealTileTex(): THREE.CanvasTexture {
+  const W = 512;
+  const [c, ctx] = cnv(W, W);
+  const r = rng(31);
+  const n = 46;
+  const pts: { x: number; y: number; t: number }[] = [];
+  for (let i = 0; i < n; i++) pts.push({ x: r() * W, y: r() * W, t: r() });
+  const img = ctx.createImageData(W, W);
+  const d = img.data;
+  const base = [33, 92, 88];
+  for (let y = 0; y < W; y++)
+    for (let x = 0; x < W; x++) {
+      let d1 = 1e9,
+        d2 = 1e9,
+        id = 0;
+      for (let i = 0; i < n; i++) {
+        let dx = Math.abs(x - pts[i].x);
+        let dy = Math.abs(y - pts[i].y);
+        if (dx > W / 2) dx = W - dx;
+        if (dy > W / 2) dy = W - dy;
+        const dd = dx * dx + dy * dy;
+        if (dd < d1) {
+          d2 = d1;
+          d1 = dd;
+          id = i;
+        } else if (dd < d2) d2 = dd;
+      }
+      const e = Math.sqrt(d2) - Math.sqrt(d1);
+      const t = pts[id].t;
+      let k = 0.82 + t * 0.32;
+      let rr = base[0] * k,
+        gg = base[1] * k,
+        bb = base[2] * k;
+      if (e < 2.2) {
+        rr = 14;
+        gg = 40;
+        bb = 42;
+      } else if (e < 5) {
+        rr *= 1.22;
+        gg *= 1.16;
+        bb *= 1.12;
+      }
+      const o = (y * W + x) * 4;
+      d[o] = rr;
+      d[o + 1] = gg;
+      d[o + 2] = bb;
+      d[o + 3] = 255;
+    }
+  ctx.putImageData(img, 0, 0);
+  grain(ctx, W, W, 14, 4);
+  return toTex(c);
+}
+
+/** Cream stone ashlar bricks (#F7F6F2). 1 tile = 4 world units. */
+export function creamBrickTex(): THREE.CanvasTexture {
+  const W = 512;
+  const [c, ctx] = cnv(W, W);
+  const r = rng(12);
+  ctx.fillStyle = '#cdbfa6';
+  ctx.fillRect(0, 0, W, W);
+  const bh = 42.666;
+  const bw = 128;
+  for (let row = 0; row < 12; row++) {
+    const off = row % 2 ? bw / 2 : 0;
+    for (let col = -1; col < 5; col++) {
+      const x = col * bw + off + 2;
+      const y = row * bh + 2;
+      const v = 0.94 + r() * 0.06;
+      const cr = Math.round(247 * v),
+        cg = Math.round(246 * v),
+        cb = Math.round(242 * v * 0.985);
+      ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+      ctx.fillRect(x, y, bw - 4, bh - 4);
+      ctx.fillStyle = 'rgba(150,120,90,0.18)';
+      ctx.fillRect(x, y + bh - 8, bw - 4, 4);
+      ctx.fillRect(x + bw - 8, y, 4, bh - 4);
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.fillRect(x, y, bw - 4, 2);
+    }
+  }
+  for (let i = 0; i < 400; i++) {
+    ctx.fillStyle = `rgba(140,110,80,${0.1 + r() * 0.2})`;
+    ctx.fillRect(r() * W, r() * W, 1.5, 1.5);
+  }
+  grain(ctx, W, W, 8, 9);
+  return toTex(c);
+}
+
+/** Terracotta roof tiles (#99472F). */
+export function terracottaTex(): THREE.CanvasTexture {
+  const W = 256;
+  const [c, ctx] = cnv(W, W);
+  const r = rng(77);
+  ctx.fillStyle = '#7d3622';
+  ctx.fillRect(0, 0, W, W);
+  const th = 32;
+  const tw = 32;
+  for (let row = 0; row < W / th + 1; row++) {
+    const off = row % 2 ? tw / 2 : 0;
+    for (let col = -1; col < W / tw + 1; col++) {
+      const x = col * tw + off;
+      const y = row * th;
+      const v = 0.9 + r() * 0.15;
+      ctx.fillStyle = `rgb(${Math.round(153 * v)},${Math.round(71 * v)},${Math.round(47 * v)})`;
+      ctx.beginPath();
+      ctx.moveTo(x + 1, y);
+      ctx.lineTo(x + tw - 1, y);
+      ctx.lineTo(x + tw - 1, y + th - 8);
+      ctx.quadraticCurveTo(x + tw / 2, y + th + 2, x + 1, y + th - 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,200,160,0.18)';
+      ctx.fillRect(x + 4, y + 2, 3, th - 12);
+    }
+  }
+  grain(ctx, W, W, 10, 3);
+  return toTex(c);
+}
+
+/** Brushed gold with crisp silicon circuit traces (for windmill sails). */
+export function goldCircuitTex(): THREE.CanvasTexture {
+  const w = 512,
+    h = 1024;
+  const [c, ctx] = cnv(w, h);
+  const r = rng(5);
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, '#e6c873');
+  g.addColorStop(0.5, '#d9b85e');
+  g.addColorStop(1, '#c9a34a');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  // brushed streaks (along sail length)
+  for (let i = 0; i < 700; i++) {
+    ctx.fillStyle = r() < 0.5 ? `rgba(255,240,190,${0.08 + r() * 0.12})` : `rgba(130,96,30,${0.05 + r() * 0.1})`;
+    ctx.fillRect(r() * w, r() * h, 1 + r(), 40 + r() * 260);
+  }
+  // inset border
+  ctx.strokeStyle = '#8a6a22';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(14, 14, w - 28, h - 28);
+  ctx.strokeStyle = 'rgba(255,240,190,0.7)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, 24, w - 48, h - 48);
+  // circuit traces: orthogonal + 45° routing, pads and vias
+  const traces = (seed: number, col: string, lw: number) => {
+    const rr = rng(seed);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < 9; i++) {
+      let x = 60 + Math.floor(rr() * 8) * 50;
+      let y = h - 60;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      const pts: [number, number][] = [[x, y]];
+      for (let k = 0; k < 5; k++) {
+        const len = 60 + rr() * 160;
+        y -= len;
+        ctx.lineTo(x, y);
+        const dir = rr() < 0.5 ? -1 : 1;
+        const jog = 30 + Math.floor(rr() * 2) * 30;
+        if (x + dir * jog > 50 && x + dir * jog < w - 50) {
+          x += dir * jog;
+          y -= jog;
+          ctx.lineTo(x, y);
+        }
+        pts.push([x, y]);
+        if (y < 80) break;
+      }
+      ctx.stroke();
+      const [ex, ey] = pts[pts.length - 1];
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(ex, ey, lw * 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f7e3a4';
+      ctx.beginPath();
+      ctx.arc(ex, ey, lw * 1.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  traces(11, 'rgba(255,238,180,0.55)', 9);
+  traces(11, '#7b5b18', 5);
+  // a die block
+  ctx.fillStyle = '#6e5014';
+  ctx.fillRect(w / 2 - 70, 120, 140, 140);
+  ctx.fillStyle = '#d9b85e';
+  ctx.fillRect(w / 2 - 56, 134, 112, 112);
+  ctx.fillStyle = '#6e5014';
+  for (let i = 0; i < 6; i++) {
+    ctx.fillRect(w / 2 - 66 + i * 24, 100, 8, 20);
+    ctx.fillRect(w / 2 - 66 + i * 24, 260, 8, 20);
+  }
+  drawXMark(ctx, w / 2 - 40, 158, 22, '#6e5014', { bars: false });
+  return toTex(c);
+}
+
+export function checkerTex(nx = 16, ny = 2, a = '#121212', b = '#F7F6F2'): THREE.CanvasTexture {
+  const cs = 32;
+  const [c, ctx] = cnv(nx * cs, ny * cs);
+  for (let y = 0; y < ny; y++)
+    for (let x = 0; x < nx; x++) {
+      ctx.fillStyle = (x + y) % 2 ? a : b;
+      ctx.fillRect(x * cs, y * cs, cs, cs);
+    }
+  const t = toTex(c);
+  t.magFilter = THREE.NearestFilter;
+  return t;
+}
+
+export function flagTex(kind: 'lime' | 'checker'): THREE.CanvasTexture {
+  const w = 256,
+    h = 512;
+  const [c, ctx] = cnv(w, h);
+  if (kind === 'lime') {
+    ctx.fillStyle = PAL.lime;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = PAL.obsidian;
+    ctx.fillRect(0, 0, w, 26);
+    const s = 52;
+    drawXMark(ctx, (w - s * XMARK_W) / 2, 150, s, PAL.obsidian, { bars: true, barAlpha: [1, 0.72] });
+    ctx.fillRect(0, h - 14, w, 14);
+  } else {
+    ctx.fillStyle = PAL.cream;
+    ctx.fillRect(0, 0, w, h);
+    const cs = 64;
+    for (let y = 0; y < h / cs; y++)
+      for (let x = 0; x < w / cs; x++) {
+        if ((x + y) % 2) {
+          ctx.fillStyle = PAL.obsidian;
+          ctx.fillRect(x * cs, y * cs + 26, cs, cs);
+        }
+      }
+    ctx.fillStyle = PAL.obsidian;
+    ctx.fillRect(0, 0, w, 26);
+  }
+  return toTex(c, { repeat: false });
+}
+
+/** Quarter-pipe surface: concrete base + clean X Layer mural (obsidian on acid lime). */
+export function rampMuralTex(lenUnits: number, arcUnits: number): THREE.CanvasTexture {
+  const W = 2048;
+  const H = Math.round((W * arcUnits) / lenUnits / 4) * 4;
+  const [c, ctx] = cnv(W, H);
+  // tile concrete at the same world scale (8 units per 1024 px tile => 128 px / unit)
+  const [tc, tctx] = cnv(512, 512);
+  paintConcrete(tctx, 512, 512, 21, false);
+  const pxPerUnit = W / lenUnits;
+  const tileUnits = 4;
+  const tilePx = tileUnits * pxPerUnit;
+  for (let x = 0; x < W; x += tilePx) for (let y = 0; y < H; y += tilePx) ctx.drawImage(tc, x, y, tilePx, tilePx);
+  // concrete pour seams across the ramp every 4 units
+  for (let x = 0; x < W; x += tilePx) {
+    ctx.fillStyle = 'rgba(86,64,46,0.5)';
+    ctx.fillRect(x, 0, 3, H);
+    ctx.fillStyle = 'rgba(255,246,226,0.45)';
+    ctx.fillRect(x + 3, 0, 1, H);
+  }
+  // Mural panel (v: 0 bottom -> 1 top; canvas y inverted)
+  const u0 = 0.03 * W,
+    u1 = 0.37 * W;
+  const v0 = 0.14 * H,
+    v1 = 0.9 * H;
+  const px = u0,
+    py = H - v1,
+    pw = u1 - u0,
+    ph = v1 - v0;
+  // soft overspray halo
+  ctx.save();
+  ctx.filter = 'blur(6px)';
+  ctx.fillStyle = 'rgba(185,255,57,0.35)';
+  rrect(ctx, px - 6, py - 6, pw + 12, ph + 12, 22);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = PAL.lime;
+  rrect(ctx, px, py, pw, ph, 16);
+  ctx.fill();
+  // mark
+  const s = Math.min(ph * 0.25, (pw * 0.84) / XMARK_W);
+  const mx = px + (pw - s * XMARK_W) / 2;
+  const my = py + (ph - s * 3) / 2;
+  drawXMark(ctx, mx, my, s, PAL.obsidian, { bars: true, barAlpha: [1, 0.72] });
+  // ink keyline around panel
+  ctx.strokeStyle = PAL.obsidian;
+  ctx.lineWidth = 6;
+  rrect(ctx, px, py, pw, ph, 16);
+  ctx.stroke();
+  // micro tag
+  ctx.fillStyle = PAL.obsidian;
+  ctx.font = '700 30px "Space Grotesk", sans-serif';
+  ctx.fillText('X YARD · 04', px + 18, py + ph - 18);
+  grain(ctx, W, H, 6, 99);
+  const t = toTex(c, { repeat: false });
+  return t;
+}
+
+/** Fab X double-arch F emblem from the official SVG paths. */
+const FAB_P1 =
+  'M5610 5674 c-475 -76 -872 -422 -1004 -876 -42 -146 -45 -230 -38 -1058 l7 -775 110 0 110 0 0 860 c0 947 -5 872 64 1036 167 400 630 664 1067 609 253 -31 455 -130 620 -301 118 -124 188 -246 232 -408 l26 -96 4 -847 3 -848 110 0 110 0 -3 878 -4 877 -27 95 c-90 313 -304 573 -595 723 -243 126 -530 173 -792 131z';
+const FAB_P2 =
+  'M5625 5120 c-38 -10 -108 -38 -155 -62 -154 -77 -293 -243 -337 -402 -11 -41 -13 -153 -12 -576 1 -289 4 -658 8 -820 l6 -295 105 0 105 0 3 428 2 427 43 1 c23 1 197 5 387 8 l345 6 0 100 0 100 -390 5 -390 5 -3 229 c-2 143 1 253 8 295 30 170 164 308 345 356 183 47 390 -29 497 -183 34 -49 68 -142 68 -186 0 -54 7 -57 121 -54 l104 3 -3 60 c-10 256 -231 498 -509 559 -99 22 -259 20 -348 -4z';
+
+export function drawFabF(ctx: CanvasRenderingContext2D, size: number, color: string) {
+  // replicate SVG transform chain inside a 512 viewBox, scaled to `size`
+  ctx.save();
+  ctx.scale(size / 512, size / 512);
+  ctx.translate(256, 256);
+  ctx.scale(1.22, 1.22);
+  ctx.translate(-534.8, -364.7);
+  ctx.translate(0, 826);
+  ctx.scale(0.1, -0.1);
+  ctx.translate(-1667.51, -622.65);
+  ctx.scale(1.21, 1.21);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 61 / 1.21;
+  ctx.lineJoin = 'round';
+  for (const p of [FAB_P1, FAB_P2]) {
+    const path = new Path2D(p);
+    ctx.fill(path);
+    ctx.stroke(path);
+  }
+  ctx.restore();
+}
+
+export function fabEmblemTex(): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
+  const S = 1024;
+  const [c, ctx] = cnv(S, S);
+  ctx.clearRect(0, 0, S, S);
+  // dark gold keyline for crispness, then gold
+  ctx.save();
+  ctx.translate(S * 0.0, S * 0.0);
+  ctx.shadowColor = 'rgba(0,0,0,0)';
+  drawFabF(ctx, S, '#D9B85E');
+  ctx.restore();
+  const [e, ectx] = cnv(S, S);
+  ectx.fillStyle = '#000';
+  ectx.fillRect(0, 0, S, S);
+  drawFabF(ectx, S, '#7a5f1e');
+  return { map: toTex(c, { repeat: false }), emissive: toTex(e, { repeat: false }) };
+}
+
+/** Obsidian hero cube faces with inset acid-lime seam. */
+export function heroSeamTex(aspect = 1, H = 256): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
+  const W = Math.round(H * aspect);
+  const [c, ctx] = cnv(W, H);
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#262628');
+  g.addColorStop(1, '#101010');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  const inset = 26;
+  ctx.strokeStyle = '#0a0a0a';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
+  ctx.strokeStyle = PAL.lime;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
+  // tiny corner vias
+  ctx.fillStyle = PAL.lime;
+  for (const [x, y] of [
+    [inset, inset],
+    [W - inset, inset],
+    [inset, H - inset],
+    [W - inset, H - inset],
+  ])
+    ctx.fillRect(x - 7, y - 7, 14, 14);
+  const [e, ectx] = cnv(W, H);
+  ectx.fillStyle = '#000';
+  ectx.fillRect(0, 0, W, H);
+  ectx.strokeStyle = PAL.lime;
+  ectx.lineWidth = 6;
+  ectx.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
+  ectx.fillStyle = PAL.lime;
+  for (const [x, y] of [
+    [inset, inset],
+    [W - inset, inset],
+    [inset, H - inset],
+    [W - inset, H - inset],
+  ])
+    ectx.fillRect(x - 7, y - 7, 14, 14);
+  return { map: toTex(c, { repeat: false }), emissive: toTex(e, { repeat: false }) };
+}
+
+/** Inlaid lime X|| pad for the Wafer Reef. */
+export function padTex(): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
+  const W = 512,
+    H = 512;
+  const make = (glowOnly: boolean) => {
+    const [c, ctx] = cnv(W, H);
+    ctx.fillStyle = glowOnly ? '#000' : '#10201f';
+    ctx.fillRect(0, 0, W, H);
+    if (!glowOnly) {
+      ctx.strokeStyle = '#3c4f4d';
+      ctx.lineWidth = 16;
+      ctx.strokeRect(8, 8, W - 16, H - 16);
+    }
+    const s = 96;
+    drawXMark(ctx, (W - s * XMARK_W) / 2, (H - s * 3) / 2, s, PAL.lime, { bars: true, barAlpha: [1, 0.7] });
+    return toTex(c, { repeat: false });
+  };
+  return { map: make(false), emissive: make(true) };
+}
+
+/** Hot-air balloon envelope: obsidian gores + lime band with X|| marks. u = around, v = up. */
+export function balloonTex(kind: 'xlayer' | 'stripe'): THREE.CanvasTexture {
+  const W = 1024,
+    H = 512;
+  const [c, ctx] = cnv(W, H);
+  if (kind === 'xlayer') {
+    ctx.fillStyle = '#151515';
+    ctx.fillRect(0, 0, W, H);
+    const b0 = H * 0.34,
+      b1 = H * 0.6;
+    ctx.fillStyle = PAL.lime;
+    ctx.fillRect(0, b0, W, b1 - b0);
+    ctx.fillStyle = '#0b0b0b';
+    ctx.fillRect(0, b0 - 6, W, 6);
+    ctx.fillRect(0, b1, W, 6);
+    const s = (b1 - b0) * 0.25;
+    for (let i = 0; i < 3; i++) {
+      const cx = ((i + 0.5) / 3) * W;
+      drawXMark(ctx, cx - (s * XMARK_W) / 2, b0 + (b1 - b0 - 3 * s) / 2, s, PAL.obsidian, {
+        bars: true,
+        barAlpha: [1, 0.7],
+      });
+    }
+  } else {
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = i % 2 ? PAL.cream : '#c9e86a';
+      ctx.fillRect((i / 12) * W, 0, W / 12 + 1, H);
+    }
+  }
+  // gores
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 12; i++) {
+    const x = (i / 12) * W;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
+    ctx.stroke();
+  }
+  return toTex(c);
+}
+
+export function sandTex(): THREE.CanvasTexture {
+  const W = 256;
+  const [c, ctx] = cnv(W, W);
+  ctx.fillStyle = '#f1dcaf';
+  ctx.fillRect(0, 0, W, W);
+  const r = rng(8);
+  for (let i = 0; i < 30; i++) wrapBlob(ctx, W, W, r() * W, r() * W, 20 + r() * 50, 'rgba(210,170,110,0.12)');
+  grain(ctx, W, W, 18, 2);
+  return toTex(c);
+}
