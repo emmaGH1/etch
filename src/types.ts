@@ -122,6 +122,45 @@ export interface ProcessorMeta {
   circuit1Available?: boolean;
 }
 
+export type ChipPerkId = 'overdrive' | 'magnet' | 'turbo';
+
+export interface ChipPerk {
+  id: ChipPerkId;
+  name: string;
+  tag: string;
+  detail: string;
+  color: string;
+}
+
+/** Derives a tangible gameplay perk directly from the active TapeOut chip's live hardware specs. */
+export function getChipPerk(p: Pick<ProcessorMeta, 'latches' | 'gates'>): ChipPerk {
+  if (p.latches > 0) {
+    return {
+      id: 'overdrive',
+      name: 'CLOCK OVERDRIVE',
+      tag: 'LATCH · +20% FLOAT',
+      detail: 'Latched silicon boosts CLOCK thermal lift & air-puff +20%.',
+      color: '#66fbd8',
+    };
+  }
+  if (p.gates >= 20) {
+    return {
+      id: 'magnet',
+      name: 'WIDE BUS MAGNET',
+      tag: 'ALU · 2.4m MAGNET',
+      detail: 'High-gate ALU pulls nearby unsealed Bit-Dew within 2.4m.',
+      color: '#b9ff39',
+    };
+  }
+  return {
+    id: 'turbo',
+    name: 'TURBO TRACE',
+    tag: 'FAST · +12% SPEED',
+    detail: 'Compact combinational trace boosts run & FLOW slip speed +12%.',
+    color: '#ffcf73',
+  };
+}
+
 export interface CircuitProofRecord {
   gateIndex: number;
   zoneName: string;
@@ -407,6 +446,7 @@ export interface GameHudState {
   whisper: string;
   feedbackBanner: { text: string; tone: 'lime' | 'gold' | 'red'; expiresAt: number } | null;
   muted: boolean;
+  audioUnlocked: boolean;
   airborne: boolean;
   portraitFallback: boolean;
   isTouch: boolean;

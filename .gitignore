@@ -2,4 +2,7 @@ node_modules/
 dist/
 qa-artifacts/
 evidence/
+.vercel/
+demo/
+.env*
 .DS_Store

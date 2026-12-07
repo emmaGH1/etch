@@ -1,5 +1,5 @@
 import { boxBounds, sampleMovingPlatform } from './levels';
-import { FORMS, type BreakableDef, type LevelDef, type PlayerForm, type WorldDynamicState } from './types';
+import { FORMS, type BreakableDef, type ChipPerkId, type LevelDef, type PlayerForm, type WorldDynamicState } from './types';
 
 export const FIXED_STEP = 1 / 120;
 const COYOTE = .16, BUFFER = .16, EPSILON = .0001, DOUBLE_JUMP_VY = 11.6, FLIP_DUR = .42;
@@ -190,7 +190,7 @@ function breakProp(prop: BreakableDef, level: LevelDef, dyn: WorldDynamicState, 
 }
 
 /** Advances one fixed simulation step. Input edges should be consumed by the caller after the step. */
-export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicState, input: PhysicsInput, dt = FIXED_STEP, emit: PhysicsSignal = ignoreEvent): void {
+export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicState, input: PhysicsInput, dt = FIXED_STEP, emit: PhysicsSignal = ignoreEvent, perk?: ChipPerkId): void {
   const previous = { time: dyn.simTime, tilt: { ...dyn.leverTilt } };
   dyn.simTime += dt;
   for (const lever of level.levers) {
@@ -260,7 +260,7 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
       sim.jumpBuffer = 0;
       sim.airJumpsLeft = 0;
       sim.slamming = sim.springing = false;
-      sim.vy = 8.4;
+      sim.vy = perk === 'overdrive' ? 9.6 : 8.4;
       sim.squish = 1.18;
       emit({ type: 'doubleJump', position: position() });
     }
@@ -278,10 +278,11 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   if (released && !input.jumpPressed && sim.vy > 0 && !sim.inUpdraft && !sim.springing && sim.flipTimer <= FLIP_DUR - .08) sim.vy *= .52;
 
   const form = FORMS[sim.form];
+  const moveSpeed = form.speed * (perk === 'turbo' ? 1.12 : 1);
   const magnitude = Math.hypot(input.x, input.y);
   const inputScale = 1 / Math.max(1, magnitude);
-  const desiredX = form.speed * inputScale * (Math.cos(sim.camYaw) * input.x - Math.sin(sim.camYaw) * input.y);
-  const desiredZ = form.speed * inputScale * (-Math.sin(sim.camYaw) * input.x - Math.cos(sim.camYaw) * input.y);
+  const desiredX = moveSpeed * inputScale * (Math.cos(sim.camYaw) * input.x - Math.sin(sim.camYaw) * input.y);
+  const desiredZ = moveSpeed * inputScale * (-Math.sin(sim.camYaw) * input.x - Math.cos(sim.camYaw) * input.y);
   const dvX = desiredX - sim.vx, dvZ = desiredZ - sim.vz;
   const reversing = sim.vx * desiredX + sim.vz * desiredZ < 0;
   const acceleration = wasGrounded ? (magnitude > .001 ? (reversing ? 68 : 48) : 52) : (magnitude > .001 ? 32 : 5.5);
@@ -307,7 +308,8 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   sim.inUpdraft = !!lift;
   if (lift) {
     sim.airJumpsLeft = 1;
-    sim.vy += (lift.liftSpeed - sim.vy) * (1 - Math.exp(-9 * dt));
+    const targetLift = lift.liftSpeed * (perk === 'overdrive' ? 1.2 : 1);
+    sim.vy += (targetLift - sim.vy) * (1 - Math.exp(-9 * dt));
   } else {
     const apexHang = !sim.grounded && !sim.slamming && Math.abs(sim.vy) < 1.9 ? .62 : 1;
     sim.vy = Math.max(-form.maxFall, sim.vy - form.gravity * apexHang * dt);

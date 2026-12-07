@@ -154,13 +154,15 @@ async function J1() {
 
   await session({ width: 390, height: 844 }, true, async p => {
     const gate = p.locator('[data-portrait]');
-    assert.ok(await gate.isVisible());
-    assert.ok(inBounds(await gate.boundingBox(), { width: 390, height: 844 }));
-    await shot(p, '07-portrait-gate.png');
+    assert.ok(await gate.isHidden());
+    const playBtn = p.getByTestId('play');
+    assert.ok(await playBtn.isVisible());
+    assert.ok(inBounds(await playBtn.boundingBox(), { width: 390, height: 844 }));
+    await shot(p, '07-mobile-portrait-home.png');
   });
 
   assert.ok(titleBlock > 70000000, `title blockNumber must exceed 70000000, got ${titleBlock}`);
-  return 'public deployment matches; title, WASD+Space platforming, mobile controls and portrait verified';
+  return 'public deployment matches; title, WASD+Space platforming, mobile controls and portrait-playable home verified';
 }
 
 async function J2(ctx = {}) {

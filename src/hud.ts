@@ -1,9 +1,9 @@
-import { FORMS, FORM_ORDER, type CircuitProofRecord, type GameHudState, type PlayerForm, type PlayerPhase, type ProcessorMeta, type StageProgressSummary } from './types';
-import { CHAIN_ID, PROCESSOR_COUNT, stampReceiptWithWallet } from './xlayer/tapeout';
+import { FORMS, FORM_ORDER, getChipPerk, type CircuitMethod, type CircuitProofRecord, type GameHudState, type GateSpec, type PlayerForm, type PlayerPhase, type ProcessorMeta, type StageProgressSummary } from './types';
+import { CHAIN_ID, PROCESSOR_COUNT, courseGateCall, hasFeaturedTruthTable, relayBypassGate, stampReceiptWithWallet, usesRelayXor } from './xlayer/tapeout';
 
-/* ETCH v3 HUD: cream comic pills on a sunlit diorama. The 3D world gets the screen;
-   the HUD keeps to a top-left island cluster, a top-right toolbar, a centre proof toast
-   and a bottom form dock. No external URLs anywhere (TapeKit §7 DeWEB). */
+/* ETCH v3 HUD: Absolum-inspired full-bleed home screen over the live 3D island harbor,
+   clean sunlit gameplay corner pills + Live Circuit Lens, structured Mission Complete card,
+   and Verifiable Run Receipt. Zero external URLs anywhere (TapeKit §7 DeWEB). */
 
 interface HudControls {
   start(): void;
@@ -25,12 +25,11 @@ interface HudControls {
 export type { HudControls };
 
 const STAGES = 5;
-/** Pass / locked proofs stay on screen this long; errors and RPC cuts persist but compact after it. */
 const TOAST_HOLD_MS = 5200;
 const TOAST_FULL_MS = 4200;
 const INTRO_MS = 2900;
 
-/** Dock copy per form. Only DIE carries data-phase="GROUND" so `button[data-phase="GROUND"]` stays a single element. */
+/** Only DIE carries data-phase="GROUND" so button[data-phase="GROUND"] remains a single element. */
 const DOCK: Record<PlayerForm, { key: string; verb: string; phaseAttr: string }> = {
   SPARK: { key: '1', verb: 'JUMP', phaseAttr: 'data-phase="SIGNAL"' },
   DIE: { key: '2', verb: 'SLAM', phaseAttr: 'data-phase="GROUND"' },
@@ -38,8 +37,7 @@ const DOCK: Record<PlayerForm, { key: string; verb: string; phaseAttr: string }>
   CLOCK: { key: '3', verb: 'FLOAT', phaseAttr: 'data-phase="CLOCK"' },
 };
 
-/** Reads as `WASD Move · SPACE ×2 Air Jump / Slam · … · Drag / J L 360° Camera` in textContent. */
-const HELP_KEYS: readonly [string, string][] = [['WASD', 'Move'], ['SPACE ×2', 'Air Jump / Slam'], ['1', 'SPARK'], ['2', 'DIE'], ['SHIFT', 'FLOW'], ['3', 'CLOCK'], ['R', 'Reset'], ['Drag / J L', '360° Camera'], ['Wheel / C', 'Zoom / Center']];
+const HELP_KEYS: readonly [string, string][] = [['WASD', 'Move'], ['SPACE ×2', 'Air Jump / Slam'], ['1', 'SPARK'], ['2', 'DIE'], ['SHIFT', 'FLOW'], ['3', 'CLOCK'], ['R', 'Reset'], ['M', 'Music / SFX'], ['Drag / J L', '360° Camera'], ['Wheel / C', 'Zoom / Center']];
 const format = new Intl.NumberFormat('en-US');
 const text = (el: HTMLElement, value: string) => { if (el.textContent !== value) el.textContent = value; };
 const two = (n: number) => String(n).padStart(2, '0');
@@ -50,9 +48,21 @@ function proofCall(r: CircuitProofRecord) {
   return `${r.method}(${r.circuitId}, ${r.inputHex}${r.method === 'step' ? `, ${r.stateHex ?? '0x'}` : ''}) → ${r.outputHex}${r.nextStateHex !== undefined ? ` · state ${r.nextStateHex}` : ''}`;
 }
 
-/** Tiny X Layer mark, inline SVG with no namespace attribute and no external refs (DeWEB §7). */
+/** Zero-namespace inline SVG marks & logic-gate schematics (TapeKit §7 DeWEB). */
 const XMARK = `<svg class="xm" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 2h3.4L8 5.6 10.6 2H14L9.7 8 14 14h-3.4L8 10.4 5.4 14H2l4.3-6z"/></svg>`;
 const BOLT = `<svg class="bolt" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M9.4 1 3 9.2h4.2L6.4 15 13 6.6H8.7z"/></svg>`;
+const STAR_EMBLEM = `<svg class="emblem" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M16 1l3.6 11.4L31 16l-11.4 3.6L16 31l-3.6-11.4L1 16l11.4-3.6z"/></svg>`;
+function gateIcon(stageIndex: number, method: CircuitMethod): string {
+  if (stageIndex === 1) return `<svg viewBox="0 0 26 16" aria-hidden="true" focusable="false"><path d="M1 8h5M20 8h5M6 2.5 16 8 6 13.5Z"/><circle cx="18" cy="8" r="2"/></svg>`;
+  if (stageIndex === 2) return `<svg viewBox="0 0 26 16" aria-hidden="true" focusable="false"><path d="M1 5.5h5M1 10.5h5M20 8h5M6 2.5h5a5.5 5.5 0 0 1 0 11H6Z"/><circle cx="18.2" cy="8" r="2"/></svg>`;
+  if (stageIndex === 3) {
+    return method === 'step'
+      ? `<svg viewBox="0 0 26 16" aria-hidden="true" focusable="false"><path d="M1 5.5h5M1 10.5h5M20 8h5"/><rect x="6" y="2" width="14" height="12" rx="2"/><path d="M6 9l3.2 1.8L6 12.6" fill="none"/></svg>`
+      : `<svg viewBox="0 0 26 16" aria-hidden="true" focusable="false"><path d="M1 5.5h4.5M1 10.5h4.5M20 8h5M4.5 2.5q2.5 5.5 0 11" fill="none"/><path d="M7.5 2.5h4.5c4 0 6.5 2.5 8 5.5-1.5 3-4 5.5-8 5.5H7.5q2.5-5.5 0-11Z"/></svg>`;
+  }
+  if (stageIndex === 4) return `<svg viewBox="0 0 26 16" aria-hidden="true" focusable="false"><path d="M1 5h5M1 11h5M20 8h5"/><rect x="6" y="2" width="14" height="12" rx="2"/><path d="M13 5v6M10 8h6" fill="none"/></svg>`;
+  return `<svg viewBox="0 0 26 16" aria-hidden="true" focusable="false"><path d="M1 4.5h4.5M1 11.5h4.5M20 8h5M5.5 2l14.5 3.5v5L5.5 14v-4l3-2-3-2Z"/></svg>`;
+}
 
 export function renderHUD(root: HTMLElement, controls: HudControls): (state: Readonly<GameHudState>, time: number) => void {
   root.innerHTML = `
@@ -63,14 +73,20 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
         <nav class="stage-dots" aria-label="Islands">${Array.from({ length: STAGES }, (_, i) =>
           `<button type="button" data-stage-btn="${i + 1}" aria-label="Island ${i + 1}" data-state="locked"><i></i></button>`).join('')}</nav>
       </div>
+      <div class="pill circuit-lens" data-circuit-lens aria-label="Live circuit lens">
+        <span class="lens-svg" data-lens-svg aria-hidden="true"></span>
+        <b class="lens-gate" data-lens-gate>FABX #1</b>
+        <span class="lens-call" data-lens-call>eval(0x01)</span>
+        <i class="lens-state" data-lens-state>TRY DIE 0</i>
+      </div>
     </header>
 
     <nav class="toolbar" data-toolbar aria-label="Session controls">
       <span class="pill xl-chip" data-xl-chip title="X Layer mainnet · dual-RPC consensus"><i class="led" aria-hidden="true"></i><span data-xl-text>X LAYER #${CHAIN_ID}</span></span>
       <button type="button" class="pill tb rpc" data-testid="rpc-toggle" aria-pressed="true"><span>RPC</span> <b data-rpc>LIVE</b></button>
-      <button type="button" class="pill tb icon" data-mute aria-pressed="false" aria-label="Sound on" title="Mute / unmute"><span aria-hidden="true">♪</span></button>
+      <button type="button" class="pill tb icon" data-mute aria-pressed="false" aria-label="Sound on" title="Mute / unmute music &amp; SFX (M)"><span aria-hidden="true">♪</span></button>
       <button type="button" class="pill tb icon" data-reset-stage aria-label="Reset island (R)" title="Reset island (R)"><b aria-hidden="true">R</b></button>
-      <button type="button" class="pill tb" data-quit title="Back to chip select">CHIPS</button>
+      <button type="button" class="pill tb" data-quit title="Back to home">HOME</button>
       <details class="help" data-help>
         <summary class="pill tb icon" aria-label="Controls" title="Controls"><b aria-hidden="true">?</b></summary>
         <div class="help-pop" role="note">
@@ -101,17 +117,30 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
       <button type="button" class="jump-btn" data-jump aria-label="Jump"><b data-jump-label>JUMP</b></button>
     </div>
 
-    <section class="title-card" data-title aria-labelledby="title-header">
-      <p class="pill tag">${XMARK}<span>X LAYER #${CHAIN_ID} × ${PROCESSOR_COUNT} CHIPS</span></p>
-      <h1 id="title-header"><span class="mark">ETCH</span><span class="pill kicker">SHAPESHIFT PLATFORMER</span></h1>
-      <p class="hook">Morph Spark, Die, Flow &amp; Clock across 5 live X Layer circuit islands.</p>
-      <div class="form-swatches" aria-hidden="true">${FORM_ORDER.map(form => `<i style="--fc:${FORMS[form].color}">${FORMS[form].label}</i>`).join('')}</div>
-      <p class="title-keys"><kbd>WASD</kbd> Move · <kbd>SPACE×2</kbd> Air Jump · <kbd>1–3</kbd>/<kbd>SHIFT</kbd> Morph · Drag Orbit</p>
-      <button class="cta play" type="button" data-testid="play"><span>PLAY</span><i aria-hidden="true">▸</i></button>
+    <section class="home-screen" data-title aria-labelledby="title-header">
+      <div class="home-left">
+        <p class="home-tag">${XMARK}<span>X LAYER #${CHAIN_ID} · ${PROCESSOR_COUNT} LIVE CHIPS</span></p>
+        <h1 id="title-header" class="home-logo">
+          <span class="wordmark">${STAR_EMBLEM}<b>ETCH</b></span>
+          <span class="spectrum" aria-hidden="true"></span>
+          <small class="subtitle">SHAPESHIFT SILICON ADVENTURE</small>
+        </h1>
+        <nav class="home-menu" aria-label="Main menu">
+          <button class="home-item primary" type="button" data-testid="play"><i class="dia" aria-hidden="true">◆</i><span class="hm-label">PLAY</span></button>
+          <button class="home-item" type="button" data-open-chips><i class="dia" aria-hidden="true">◇</i><span class="hm-label">CHIPS</span></button>
+          <button class="home-item" type="button" data-open-guide><i class="dia" aria-hidden="true">◇</i><span class="hm-label">HOW TO PLAY</span></button>
+          <button class="home-item" type="button" data-home-audio><i class="dia" aria-hidden="true">◇</i><span class="hm-label" data-home-audio-label>AUDIO: ON</span></button>
+        </nav>
+        <button type="button" class="pill home-chip-bar" data-chip-bar title="Switch TapeOut processor (#0–494)">
+          <span class="chip-label">CHIP</span><b data-chip-pill></b><span class="bar-perk" data-perk-pill><strong data-perk-name></strong></span>
+        </button>
+      </div>
+
       <details class="chip-drawer" data-chip-drawer>
-        <summary class="chip-summary"><span class="chip-label">CHIP</span><b data-chip-pill></b><small data-chip-toggle>CHANGE ▾</small></summary>
+        <summary class="chip-summary"><span class="chip-label">CHIP FOUNDRY</span><small data-chip-toggle>CLOSE ✕</small></summary>
         <div class="picker">
           <div class="spec" data-spec aria-label="Hardware spec"></div>
+          <p class="perk-detail" data-perk-detail></p>
           <select id="chip-preset" data-preset aria-label="Featured processors"></select>
           <form data-chip-form class="chip-input">
             <input id="chip-id" data-chip-id type="number" min="0" max="${PROCESSOR_COUNT - 1}" step="1" required placeholder="#0–${PROCESSOR_COUNT - 1}" aria-label="Any TapeOut processor (0–${PROCESSOR_COUNT - 1})">
@@ -121,15 +150,40 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
           <p class="status-note" data-load-note role="status"></p>
         </div>
       </details>
+
+      <aside class="guide-panel" data-guide-panel hidden aria-label="How to play">
+        <header><b>HOW TO PLAY · 4 FORMS</b><button type="button" class="pill close-btn" data-close-guide>CLOSE ✕</button></header>
+        <p class="guide-lead">Morph <strong>PIP</strong> across 5 X Layer islands to solve live circuit altars with zero wallet walls.</p>
+        <div class="guide-forms">${FORM_ORDER.map(form => {
+          const f = FORMS[form], d = DOCK[form];
+          return `<div style="--fc:${f.color}"><b>${f.label}</b><span>${d.key} · ${d.verb}</span></div>`;
+        }).join('')}</div>
+        <p class="guide-keys"><kbd>WASD</kbd> Move 360° · <kbd>SPACE ×2</kbd> Double Jump / Slam · Drag / <kbd>J</kbd><kbd>L</kbd> Orbit · <kbd>M</kbd> Music</p>
+      </aside>
+
+      <div class="home-prompts">
+        <button type="button" class="pill music-nudge" data-music-nudge hidden>♪ TAP ANYWHERE FOR MUSIC</button>
+        <span class="hint-prompt">ENTER / TAP PLAY TO START</span>
+      </div>
     </section>
 
     <section class="stage-clear" data-stage-clear role="dialog" aria-labelledby="clear-heading" hidden>
-      <p class="pill clear-tag"><span data-clear-num>01</span> · ISLAND AWAKE</p>
-      <h2 id="clear-heading" data-clear-quote></h2>
-      <p class="clear-sub" data-clear-sub></p>
-      <div class="clear-actions">
-        <button type="button" class="cta next" data-next-stage></button>
-        <button type="button" class="pill ghost" data-replay>REPLAY (R)</button>
+      <div class="clear-card">
+        <header class="clear-head">
+          <span class="clear-ribbon">★ ISLAND <b data-clear-num>01</b> COMPLETE · MISSION CLEARED</span>
+        </header>
+        <h2 id="clear-heading" data-clear-title>The Inverter Reef Awake</h2>
+        <p class="clear-quote" data-clear-quote></p>
+        <dl class="clear-metrics">
+          <div><dt>BIT-DEW</dt><dd data-clear-bits>0 / 5</dd><small class="clear-stars" data-clear-stars>☆☆☆☆☆</small></div>
+          <div><dt>TIME</dt><dd data-clear-time>0:00.0</dd></div>
+          <div><dt>X LAYER PROOF</dt><dd data-clear-proof>FABX #1 → 0x01</dd><small class="proof-badge" data-clear-cons>2/2 ✓</small></div>
+        </dl>
+        <ol class="clear-track" data-clear-track aria-label="Island progression"></ol>
+        <div class="clear-actions">
+          <button type="button" class="cta next" data-next-stage></button>
+          <button type="button" class="pill ghost" data-replay>REPLAY (R)</button>
+        </div>
       </div>
     </section>
 
@@ -150,7 +204,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
           <div><dt>CONSENSUS</dt><dd data-v-consensus></dd></div>
         </dl>
         <ol class="v-islands" data-v-islands aria-label="Islands"></ol>
-        <div class="actions"><button class="cta" type="button" data-retry>PLAY AGAIN</button><button type="button" class="pill ghost" data-title-back>CHIPS</button><button type="button" class="pill ghost stamp" data-stamp>STAMP WITH WALLET</button></div>
+        <div class="actions"><button class="cta" type="button" data-retry>PLAY AGAIN</button><button type="button" class="pill ghost" data-title-back>HOME</button><button type="button" class="pill ghost stamp" data-stamp>STAMP WITH WALLET</button></div>
         <p class="v-result" data-result></p>
       </div>
       <div class="v-side">
@@ -160,11 +214,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     </section>
 
     <section class="portrait" data-portrait role="dialog" aria-modal="true" aria-labelledby="portrait-heading" hidden>
-      <div class="rotate" aria-hidden="true"><i></i></div>
-      <h2 id="portrait-heading">Turn sideways</h2>
-      <p>Landscape shows the whole island, the altar and the live proofs.</p>
-      <button class="cta" data-fullscreen type="button">LANDSCAPE FULLSCREEN</button>
-      <button class="pill ghost" data-portrait-ok type="button">PLAY IN PORTRAIT</button>
+      <h2 id="portrait-heading">Landscape mode ready</h2>
     </section>`;
 
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
@@ -177,13 +227,21 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
   const xlChip = $('[data-xl-chip]'), xlText = $('[data-xl-text]');
   const help = $<HTMLDetailsElement>('[data-help]');
   const chipDrawer = $<HTMLDetailsElement>('[data-chip-drawer]'), chipPill = $('[data-chip-pill]'), chipToggle = $('[data-chip-toggle]');
+  const openChipsBtn = $('[data-open-chips]'), chipBar = $('[data-chip-bar]');
+  const openGuideBtn = $('[data-open-guide]'), guidePanel = $('[data-guide-panel]'), closeGuideBtn = $('[data-close-guide]');
+  const homeAudioBtn = $('[data-home-audio]'), homeAudioLabel = $('[data-home-audio-label]'), musicNudge = $('[data-music-nudge]');
   const loadNote = $('[data-load-note]'), meta = $('[data-meta]'), spec = $('[data-spec]');
+  const perkDetail = $('[data-perk-detail]'), perkPill = $('[data-perk-pill]'), perkName = $('[data-perk-name]');
   const orbsPill = $('[data-stage-orbs]'), orbCount = $('[data-orb-count]'), stagePill = $('[data-stage-pill]'), stageBtns = $$<HTMLButtonElement>('[data-stage-btn]');
+  const lens = $('[data-circuit-lens]'), lensSvg = $('[data-lens-svg]'), lensGate = $('[data-lens-gate]'), lensCall = $('[data-lens-call]'), lensState = $('[data-lens-state]');
   const toast = $('[data-testid="eval-toast"]'), toastText = $('[data-toast-text]'), toastKicker = $('[data-toast-kicker]');
   const intro = $('[data-stage-intro]'), introNum = $('[data-intro-num]'), introTitle = $('[data-intro-title]'), introSub = $('[data-intro-sub]');
   const whisper = $('[data-whisper]'), forms = $$<HTMLButtonElement>('[data-form]');
   const touch = $('[data-touch]'), stick = $('[data-stick]'), jump = $('[data-jump]'), jumpLabel = $('[data-jump-label]');
-  const clearNum = $('[data-clear-num]'), clearQuote = $('[data-clear-quote]'), clearSub = $('[data-clear-sub]'), nextBtn = $<HTMLButtonElement>('[data-next-stage]');
+  const clearNum = $('[data-clear-num]'), clearTitle = $('[data-clear-title]'), clearQuote = $('[data-clear-quote]');
+  const clearBits = $('[data-clear-bits]'), clearStars = $('[data-clear-stars]'), clearTime = $('[data-clear-time]');
+  const clearProof = $('[data-clear-proof]'), clearCons = $('[data-clear-cons]'), clearTrack = $('[data-clear-track]');
+  const nextBtn = $<HTMLButtonElement>('[data-next-stage]');
   const rank = $('[data-rank]'), vChip = $('[data-v-chip]'), vScore = $('[data-v-score]'), vTime = $('[data-v-time]'), vOrbs = $('[data-v-orbs]'), vConsensus = $('[data-v-consensus]');
   const vIslands = $('[data-v-islands]'), result = $('[data-result]');
   const stamp = $<HTMLButtonElement>('[data-stamp]'), signature = $('[data-signature]');
@@ -195,6 +253,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
   let shownProof: CircuitProofRecord | null = null;
   let shownToast = '';
   let shownRpcCut: boolean | undefined;
+  let shownLensSvgKey = '';
   let shownIntroStage = -1;
   let introAt = -Infinity;
   let proofAt = -Infinity;
@@ -205,7 +264,6 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
   function button(el: HTMLElement, action: () => void) {
     el.addEventListener('click', e => { action(); if (e.detail > 0) el.blur(); });
   }
-  /** Button n maps to stageProgress[n-1] so the HUD never guesses whether stage indices are 0- or 1-based. */
   const stageIndexAt = (pos: number) => latest?.stageProgress[pos]?.stageIndex ?? pos;
   const stagePos = (state: Readonly<GameHudState>) => {
     const pos = state.stageProgress.findIndex(s => s.stageIndex === state.stageIndex);
@@ -215,6 +273,8 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
   button(play, controls.start);
   button(rpc, () => controls.setRpcCut(!latest?.rpcCut));
   button(mute, () => controls.setMuted(!latest?.muted));
+  button(homeAudioBtn, () => controls.setMuted(!latest?.muted));
+  button(musicNudge, () => { if (latest?.muted) controls.setMuted(false); });
   button($('[data-reset-stage]'), controls.resetStage);
   button(quit, controls.returnToTitle);
   button(jump, controls.triggerJump);
@@ -222,19 +282,24 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
   button($('[data-replay]'), controls.resetStage);
   button($('[data-retry]'), controls.resetRun);
   button($('[data-title-back]'), controls.returnToTitle);
-  button($('[data-portrait-ok]'), controls.allowPortrait);
-  button($('[data-fullscreen]'), () => {
-    const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-    void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })
-      .then(() => orientation.lock?.('landscape'))
-      .catch(() => { /* Fullscreen/orientation lock is best-effort; rotating the device still works. */ });
+
+  const toggleChips = () => {
+    guidePanel.hidden = true;
+    chipDrawer.open = !chipDrawer.open;
+  };
+  button(openChipsBtn, toggleChips);
+  button(chipBar, toggleChips);
+  button(openGuideBtn, () => {
+    chipDrawer.open = false;
+    guidePanel.hidden = !guidePanel.hidden;
   });
+  button(closeGuideBtn, () => { guidePanel.hidden = true; });
+
   stageBtns.forEach((btn, pos) => button(btn, () => controls.loadStage(stageIndexAt(pos))));
   for (const el of forms) button(el, () => controls.setForm(el.dataset.form as PlayerForm));
   document.addEventListener('pointerdown', e => { if (help.open && !help.contains(e.target as Node)) help.open = false; });
-  /* Collapsed drawer stays keyboard-reachable: focusing any chip control (Tab, autofill) slides it open. */
-  chipDrawer.addEventListener('focusin', e => { if (!chipDrawer.open && e.target !== chipDrawer.firstElementChild) chipDrawer.open = true; });
-  chipDrawer.addEventListener('toggle', () => text(chipToggle, chipDrawer.open ? 'CLOSE ▴' : 'CHANGE ▾'));
+  chipDrawer.addEventListener('focusin', e => { if (!chipDrawer.open && e.target !== chipDrawer.firstElementChild) { guidePanel.hidden = true; chipDrawer.open = true; } });
+  chipDrawer.addEventListener('toggle', () => text(chipToggle, chipDrawer.open ? 'CLOSE ✕' : 'OPEN'));
   preset.addEventListener('change', () => {
     if (preset.value !== '') void controls.selectProcessor(preset.value === 'fabx' ? 'fabx' : Number(preset.value));
   });
@@ -283,7 +348,6 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
   stick.addEventListener('lostpointercapture', release);
   window.addEventListener('blur', () => release());
 
-  /** Split "A · B · C" into styled segments, keeping the exact text (QA matches substrings of textContent). */
   function renderToastLine(msg: string) {
     if (msg === shownToast) return;
     shownToast = msg;
@@ -299,7 +363,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     toastText.replaceChildren(...nodes);
   }
 
-  function updateToast(state: Readonly<GameHudState>, playing: boolean, now: number) {
+  function updateToast(state: Readonly<GameHudState>, visible: boolean, now: number) {
     if (state.lastProof !== shownProof) { shownProof = state.lastProof; proofAt = state.lastProof ? now : -Infinity; }
     if (state.rpcCut !== shownRpcCut) { if (state.rpcCut) cutAt = now; shownRpcCut = state.rpcCut; }
     const p = state.lastProof;
@@ -328,7 +392,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     const kicker = banner && msg !== banner.text ? banner.text : '';
     toastKicker.hidden = !kicker;
     if (kicker) { text(toastKicker, kicker); toastKicker.dataset.tone = banner!.tone; }
-    toast.hidden = !playing || !msg;
+    toast.hidden = !visible || !msg;
     if (!msg) return;
     if (toast.dataset.tone !== tone) toast.dataset.tone = tone;
     toast.classList.toggle('compact', compact);
@@ -349,6 +413,46 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
       const label = `Island ${two(i + 1)}${s ? ` · ${s.title}` : ''}${s?.passed ? ' · cleared' : ''}`;
       if (btn.getAttribute('aria-label') !== label) { btn.setAttribute('aria-label', label); btn.title = label; }
     });
+    updateLens(state, pos);
+  }
+
+  function updateLens(state: Readonly<GameHudState>, pos: number) {
+    const gate: GateSpec | undefined = state.gates[pos];
+    if (!gate) return;
+    const bypass = gate.index === 3 && gate.relayBypass && state.form === 'CLOCK';
+    const target = bypass ? relayBypassGate(gate) : gate;
+    const call = bypass ? { inputHex: '0x02', stateHex: undefined, multiplier: 1 } : courseGateCall(gate, state.processor, state.phase, state.busChargeBits, state.latchStateHex, state.relayCharged);
+    const svgKey = `${gate.index}:${target.method}`;
+    if (svgKey !== shownLensSvgKey) {
+      shownLensSvgKey = svgKey;
+      lensSvg.innerHTML = gateIcon(gate.index, target.method);
+    }
+    text(lensGate, `${target.processorName.toUpperCase()} #${target.circuitId}`);
+    text(lensCall, !call ? 'NEEDS CLOCK' : target.method === 'step' ? `step(${call.inputHex || '0x'}, ${call.stateHex ?? '0x'})` : `eval(${call.inputHex})`);
+    let ready: 'cut' | 'done' | 'pass' | 'warn' = 'warn', badge = 'READY ✓';
+    if (state.rpcCut) { ready = 'cut'; badge = 'OFFLINE'; }
+    else if (gate.passed) { ready = 'done'; badge = 'AWAKE ✓'; }
+    else if (gate.index === 5 && state.gatesCleared < 4) { ready = 'warn'; badge = `${state.gatesCleared}/4 BUS`; }
+    else if (gate.index <= 2) { ready = state.phase === 'GROUND' ? 'pass' : 'warn'; badge = ready === 'pass' ? 'READY ✓' : 'TRY DIE 0'; }
+    else if (gate.index === 3) {
+      if (gate.method === 'step' || gate.relayBypass) {
+        ready = state.form === 'CLOCK' ? 'pass' : 'warn';
+        badge = bypass ? 'BYPASS ✓' : ready === 'pass' ? 'READY ✓' : 'TRY CLOCK ||';
+      } else if (usesRelayXor(state.processor)) {
+        ready = state.relayCharged && state.phase === 'GROUND' ? 'pass' : 'warn';
+        badge = !state.relayCharged ? 'NEED RELAY' : state.phase === 'GROUND' ? 'READY ✓' : 'TRY DIE 0';
+      } else if (hasFeaturedTruthTable(state.processor)) {
+        ready = state.phase === 'GROUND' ? 'pass' : 'warn';
+        badge = ready === 'pass' ? 'READY ✓' : 'TRY DIE 0';
+      } else { ready = 'pass'; badge = 'LIVE'; }
+    } else if (gate.index === 4) {
+      ready = state.phase !== 'GROUND' ? 'pass' : 'warn';
+      badge = ready === 'pass' ? 'READY ✓' : 'TRY SPARK 1';
+    } else { ready = 'pass'; badge = 'READY ✓'; }
+    if (lens.dataset.ready !== ready) lens.dataset.ready = ready;
+    text(lensState, badge);
+    const perk = getChipPerk(state.processor);
+    lens.title = `${perk.name} · ${perk.detail}`;
   }
 
   function showStageClear(state: Readonly<GameHudState>) {
@@ -356,17 +460,28 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     const gate = state.gates[pos];
     const proof = gate?.lastProof ?? state.lastProof;
     text(clearNum, two(pos + 1));
+    text(clearTitle, `${state.stageTitle} Awake`);
     text(clearQuote, state.stageClearQuote || `${state.stageTitle} is awake.`);
-    const chip = proof ? `${chipTag(proof)} → ${proof.outputHex}` : `${state.processor.name.toUpperCase()}`;
-    text(clearSub, `${state.stageOrbsCollected}/${state.stageTotalOrbs} bits · ${clock(state.stageElapsedSec)} · ${chip} · R to replay`);
+    text(clearBits, `${state.stageOrbsCollected} / ${state.stageTotalOrbs}`);
+    const total = Math.max(1, state.stageTotalOrbs);
+    text(clearStars, '★'.repeat(state.stageOrbsCollected) + '☆'.repeat(Math.max(0, total - state.stageOrbsCollected)));
+    text(clearTime, clock(state.stageElapsedSec));
+    text(clearProof, proof ? `${chipTag(proof)} → ${proof.outputHex}` : state.processor.name.toUpperCase());
+    text(clearCons, proof ? `${proof.consensus} ✓` : 'LIVE ✓');
+    const trackHtml = state.stageProgress.map((s, i) => {
+      const cls = s.passed ? 'done' : i === pos + 1 ? 'next' : 'todo';
+      return `<li data-st="${cls}"><b>${two(i + 1)}</b><small>${s.passed ? '✓' : i === pos + 1 ? '▸' : '·'}</small></li>`;
+    }).join('');
+    if (clearTrack.innerHTML !== trackHtml) clearTrack.innerHTML = trackHtml;
     const next = state.stageProgress[pos + 1];
-    text(nextBtn, next ? `ENTER — NEXT: ${two(pos + 2)} · ${next.title}` : 'ENTER — WAKE THE CORE ▸');
+    text(nextBtn, next ? `NEXT ISLAND: ${two(pos + 2)} · ${next.title} ▸` : 'WAKE THE EMBER CORE ▸');
   }
 
   function showReceipt(state: Readonly<GameHudState>) {
     text(rank, state.grade);
     rank.dataset.grade = state.grade;
-    text(vChip, `${state.processor.label} · ${state.processor.inputs} IN / ${state.processor.outputs} OUT · ${state.processor.latches} LATCHES · ${state.processor.gates} GATES`);
+    const perk = getChipPerk(state.processor);
+    text(vChip, `${state.processor.label} · ${state.processor.inputs} IN / ${state.processor.outputs} OUT · ${state.processor.latches} LATCHES · ${state.processor.gates} GATES · ${perk.name}`);
     text(vScore, format.format(state.score));
     text(vTime, clock(state.elapsedSec));
     text(vOrbs, `${state.orbsCollected}/${state.totalOrbs}`);
@@ -405,12 +520,18 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     play.disabled = state.loadingProcessor;
     title.classList.toggle('loading', state.loadingProcessor);
     text(chipPill, state.loadingProcessor ? 'LOADING…' : `${state.processor.name.toUpperCase()} · ${state.processor.gates} GATES`);
+    text(homeAudioLabel, state.muted ? 'AUDIO: OFF' : 'AUDIO: ON');
+    musicNudge.hidden = state.audioUnlocked || state.muted;
     chipDrawer.dataset.loading = String(state.loadingProcessor);
     chipDrawer.dataset.error = String(Boolean(state.processorError || state.rpcCut));
     preset.disabled = load.disabled = state.loadingProcessor || state.rpcCut;
     const chip = state.processor;
+    const perk = getChipPerk(chip);
     const specHtml = `<span><b>IN</b>${chip.inputs}</span><span><b>OUT</b>${chip.outputs}</span><span><b>LATCH</b>${chip.latches}</span><span><b>GATES</b>${chip.gates}</span>`;
     if (spec.innerHTML !== specHtml) spec.innerHTML = specHtml;
+    text(perkDetail, `${perk.name}: ${perk.detail}`);
+    text(perkName, perk.name);
+    perkPill.style.setProperty('--pk', perk.color);
     text(meta, `${chip.label} · ${chip.address.slice(0, 8)}…${chip.address.slice(-4)}`);
     text(loadNote, state.loadingProcessor ? 'Loading processor from X Layer…' : state.processorError || (state.rpcCut ? 'RPC cut: no verification. Reconnect to wake altars.' : chip.circuit1Available === false ? 'Live chip has no circuit #1. Island 03 uses the live TapeOut XOR.' : chip.isLiveLoaded ? 'Processor loaded live from X Layer.' : 'RefBench preset. Altars still verify live.'));
   }
@@ -423,7 +544,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     const inRun = playing || clearing;
     if (shownScreen !== screenName) {
       title.hidden = screenName !== 'title';
-      cluster.hidden = !inRun;
+      cluster.hidden = !playing;
       bottom.hidden = !playing;
       stageClear.hidden = !clearing;
       victory.hidden = screenName !== 'victory';
@@ -431,6 +552,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
       quit.hidden = !inRun;
       $('[data-reset-stage]').hidden = !inRun;
       help.open = false;
+      if (screenName !== 'title') { chipDrawer.open = false; guidePanel.hidden = true; }
       if (!playing) release();
       if (!inRun) shownIntroStage = -1;
       shownScreen = screenName;
@@ -442,7 +564,6 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     root.classList.toggle('portrait-ui', state.portraitFallback);
     root.classList.toggle('rpc-cut', state.rpcCut);
 
-    /* Toolbar */
     text(rpcLabel, state.rpcCut ? 'CUT' : 'LIVE');
     rpc.setAttribute('aria-pressed', String(!state.rpcCut));
     rpc.title = state.rpcCut ? 'Reconnect X Layer RPC. Altars stay locked offline.' : 'Cut X Layer RPC to test fail-closed verification.';
@@ -452,21 +573,19 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
     text(xlText, `X LAYER #${CHAIN_ID} · ${consensus}${state.blockNumber === null ? '' : ` · #${state.blockNumber}`}`);
     xlChip.dataset.mode = state.rpcCut ? 'cut' : state.consensusMode === '1/2' ? 'degraded' : state.consensusMode === '2/2' || state.blockNumber !== null ? 'live' : 'cut';
 
-    /* Portrait gate */
-    const portraitVisible = innerHeight > innerWidth && (state.isTouch || innerWidth <= 640) && !state.portraitFallback;
-    portrait.hidden = !portraitVisible;
-    root.classList.toggle('portrait-gated', portraitVisible);
-    for (const child of root.children) if (child !== portrait) (child as HTMLElement).inert = portraitVisible;
-    touch.hidden = !playing || !state.isTouch || portraitVisible;
+    /* Never block play in portrait; mobile defaults cleanly to landscape-ready UI. */
+    portrait.hidden = true;
+    root.classList.remove('portrait-gated');
+    for (const child of root.children) (child as HTMLElement).inert = false;
+    touch.hidden = !playing || !state.isTouch;
 
     updateToast(state, inRun, now);
 
     if (screenName === 'title') { updateTitle(state); return; }
     if (screenName === 'victory') { showReceipt(state); return; }
-    updateCluster(state);
     if (clearing) { showStageClear(state); intro.hidden = true; return; }
+    updateCluster(state);
 
-    /* Stage intro: big outlined island name for a beat when an island starts. */
     if (state.stageIndex !== shownIntroStage) {
       shownIntroStage = state.stageIndex;
       introAt = now;

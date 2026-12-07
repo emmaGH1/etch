@@ -1,8 +1,8 @@
 import { Vector3 } from 'three';
-import { isMuted, playFormShift, playOrb, playSound, setMuted as muteAudio, unlockAudio } from './audio';
+import { isAudioUnlocked, isMuted, playFormShift, playOrb, playSound, setMuted as muteAudio, setMusicState, unlockAudio } from './audio';
 import { LEVELS, createWorldState, getLevel } from './levels';
 import { FIXED_STEP, canUnpuddleAt, createPlayerSim, placePlayer, raycastShadowY, stepPhysics, type PhysicsEvent, type PlayerSim } from './physics';
-import { FORMS, PHASES, formToPhase, phaseToDefaultForm, type CircuitProofRecord, type GameHudState, type GateSpec, type LevelDef, type PlayerForm, type PlayerFrameSnapshot, type PlayerPhase, type ProcessorMeta, type WorldDynamicState } from './types';
+import { FORMS, PHASES, formToPhase, getChipPerk, phaseToDefaultForm, type CircuitProofRecord, type GameHudState, type GateSpec, type LevelDef, type PlayerForm, type PlayerFrameSnapshot, type PlayerPhase, type ProcessorMeta, type WorldDynamicState } from './types';
 import { buildCourseGates, courseGateCall, FEATURED_PROCESSORS, fetchBlockNumber, getRpcCut, hasFeaturedTruthTable, loadProcessor, relayBypassGate, setRpcCut as cutRpc, usesRelayXor, verifyCircuitGate, XLayerRpcOfflineError } from './xlayer/tapeout';
 
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
@@ -151,7 +151,7 @@ export class Game implements HudControls {
       stageOrbsCollected: 0, stageTotalOrbs: level.orbs.length, elapsedSec: 0, stageElapsedSec: 0,
       gates: buildCourseGates(processor), gatesCleared: 0, busChargeBits: 0, latchStateHex: '0x', relayCharged: false,
       nearAltar: false, blockNumber: null, consensusMode: 'OFFLINE', rpcCut: getRpcCut(), evaluating: false, lastProof: null,
-      receipt: [], grade: 'B', whisper: '', feedbackBanner: null, muted: isMuted(), airborne: false,
+      receipt: [], grade: 'B', whisper: '', feedbackBanner: null, muted: isMuted(), audioUnlocked: isAudioUnlocked(), airborne: false,
       portraitFallback: this.portraitAllowed && typeof innerHeight !== 'undefined' && innerHeight > innerWidth, isTouch: touchDevice(),
     };
   }
@@ -198,6 +198,13 @@ export class Game implements HudControls {
     if (this.state.screen !== 'title' || this.state.loadingProcessor || this.portraitGate) return;
     unlockAudio();
     this.resetRun();
+    setMusicState(this.state.screen, this.state.stageIndex);
+    if (this.state.isTouch && typeof document !== 'undefined') {
+      const orient = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
+      void document.documentElement.requestFullscreen?.({ navigationUI: 'hide' })
+        .then(() => orient?.lock?.('landscape'))
+        .catch(() => { /* Best-effort landscape fullscreen; browsers without lock support stay playable. */ });
+    }
   };
 
   resetRun = () => { this.newRun('playing'); };
@@ -267,6 +274,7 @@ export class Game implements HudControls {
     });
     state.stageProgress[index - 1].orbsCollected = state.stageOrbsCollected;
     this.syncPlayer();
+    setMusicState(screen, index);
     this.renderer.onLevel?.(level, this.dynamic);
     this.emit({ type: 'reset' });
   }
@@ -274,9 +282,8 @@ export class Game implements HudControls {
   resize = () => {
     const portrait = typeof innerHeight !== 'undefined' && innerHeight > innerWidth;
     this.state.isTouch = touchDevice();
-    this.portraitGate = portrait && (this.state.isTouch || innerWidth <= 640) && !this.portraitAllowed;
-    this.state.portraitFallback = portrait && this.portraitAllowed;
-    if (this.portraitGate) this.clearInput();
+    this.portraitGate = false;
+    this.state.portraitFallback = portrait;
   };
 
   allowPortrait = () => { this.portraitAllowed = true; this.resize(); };
@@ -376,7 +383,10 @@ export class Game implements HudControls {
     window.addEventListener('blur', this.clearInput);
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.clearInput(); });
     window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('touchstart', unlockAudio, { passive: true });
+    window.addEventListener('click', unlockAudio, { passive: true });
     window.addEventListener('keydown', e => {
+      unlockAudio();
       if (e.altKey || e.metaKey || e.ctrlKey || this.portraitGate ||
         (e.target instanceof HTMLElement && e.target.closest('input,select,textarea,[contenteditable]'))) return;
       if ((e.code === 'Space' || e.code === 'Enter') && e.target instanceof HTMLElement && e.target.closest('button,a,summary')) return;
@@ -384,6 +394,9 @@ export class Game implements HudControls {
         if (this.state.screen === 'title') this.start();
         else if (this.state.screen === 'stage-clear') this.nextStage();
         return;
+      }
+      if (e.code === 'KeyM' && !e.repeat) {
+        e.preventDefault(); this.setMuted(!this.state.muted); return;
       }
       if (e.code === 'KeyR' && !e.repeat && (this.state.screen === 'playing' || this.state.screen === 'stage-clear')) {
         e.preventDefault(); this.resetStage(); return;
@@ -495,6 +508,7 @@ export class Game implements HudControls {
   update(delta: number, time: number) {
     const dt = Number.isFinite(delta) ? clamp(delta, 0, .1) : 0;
     const now = performance.now();
+    this.state.audioUnlocked = isAudioUnlocked();
     if (this.state.feedbackBanner && this.state.feedbackBanner.expiresAt <= now) this.state.feedbackBanner = null;
     this.trauma = Math.max(0, this.trauma - dt * 1.85);
     if (this.state.screen === 'playing' && !this.portraitGate) {
@@ -528,7 +542,7 @@ export class Game implements HudControls {
     const held = (a: string, b: string) => Number(this.keys.has(a) || this.keys.has(b));
     const x = clamp(this.touchX + held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft'), -1, 1);
     const y = clamp(this.touchY + held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown'), -1, 1);
-    stepPhysics(sim, this.currentLevel, this.dynamic, { x, y, spaceHeld: this.spaceHeld, jumpPressed: this.jumpPressed, jumpReleased: this.jumpReleased }, dt, this.physicsEvent);
+    stepPhysics(sim, this.currentLevel, this.dynamic, { x, y, spaceHeld: this.spaceHeld, jumpPressed: this.jumpPressed, jumpReleased: this.jumpReleased }, dt, this.physicsEvent, getChipPerk(state.processor).id);
     this.jumpPressed = this.jumpReleased = false;
     this.syncPlayer();
     this.collectOrbs();
@@ -541,6 +555,7 @@ export class Game implements HudControls {
       // Replaying an already verified island can reach the clear screen without duplicating the receipt.
       state.lastProof = gate.lastProof;
       state.screen = gate.index === 5 ? 'victory' : 'stage-clear';
+      setMusicState(state.screen, state.stageIndex);
       this.clearInput();
       return;
     }
@@ -553,8 +568,9 @@ export class Game implements HudControls {
 
   private collectOrbs() {
     const sim = this.sim, state = this.state, level = this.currentLevel;
+    const pickupRadius = getChipPerk(state.processor).id === 'magnet' ? 2.4 : .95;
     for (const orb of level.orbs) {
-      if (this.dynamic.orbsCollected[orb.id] || Math.hypot(orb.x - sim.x, orb.y - (sim.y + FORMS[sim.form].height * .5), orb.z - sim.z) > .95) continue;
+      if (this.dynamic.orbsCollected[orb.id] || Math.hypot(orb.x - sim.x, orb.y - (sim.y + FORMS[sim.form].height * .5), orb.z - sim.z) > pickupRadius) continue;
       const sealed = level.breakables.some(b => !this.dynamic.breakablesBroken[b.id] && Math.abs(orb.x - b.x) < b.w / 2 &&
         Math.abs(orb.y - b.y) < b.h / 2 && Math.abs(orb.z - b.z) < b.d / 2);
       if (sealed) continue;
@@ -712,6 +728,7 @@ export class Game implements HudControls {
         this.banner(gate.index === 5 ? `CORE AWAKE · ${proof.outputHex} · ${proof.consensus}` :
           `${proof.inputHex} → ${proof.outputHex} · ${bypass ? 'XOR BYPASS · ' : ''}${proof.consensus}${proof.multiplier > 1 ? ` · ×${proof.multiplier} SCORE` : ''}`, 'lime', 4800);
         state.screen = gate.index === 5 ? 'victory' : 'stage-clear';
+        setMusicState(state.screen, gate.index);
         this.clearInput();
         playSound('unlock');
         this.emit({ type: 'gate-resolved', gate, proof }, this.currentLevel.altar);
