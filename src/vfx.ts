@@ -1,16 +1,17 @@
 import * as THREE from 'three';
 import { glowTex } from './textures';
+import {
+  createArcRibbonGeometry,
+  createEnergyRibbonMaterial,
+  createGroundVortexMaterial,
+  createPolarRingGeometry,
+  createVfxTextureAtlas,
+  type VfxTextureAtlas,
+} from './vfx-kit';
 
 /**
- * Pooled, zero-GC world-space juice. Every mesh, material and vector is allocated up front (palette materials
- * lazily, once per colour); spawning only recycles slots so gate shatters, orb pops and the rooster-tail
- * never allocate mid-frame.
- *
- *  - dual concentric shockwave rings (any orientation)
- *  - tumbling glowing energy-prism shards
- *  - spark bursts, flash spheres, boost surge streaks
- *  - sky-conduit travel spark racing along a curve into the Fab X Core
- *  - continuous turquoise water-spray rooster-tail
+ * Pooled, zero-GC world-space juice + studio vfx-kit ground vortices & calligraphic energy arcs.
+ * Every mesh, geometry, texture atlas and base material is allocated up front so gameplay never stutters.
  */
 
 const RING_POOL = 24;
@@ -21,6 +22,8 @@ const STREAK_POOL = 40;
 const TRAVEL_POOL = 5;
 const TRAIL = 9;
 const SPRAY_POOL = 120;
+const VORTEX_POOL = 6;
+const SLASH_POOL = 6;
 const GRAVITY = 15;
 const SPRAY_GRAVITY = 12;
 const Z = new THREE.Vector3(0, 0, 1);
@@ -30,6 +33,8 @@ interface Ring { mesh: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
 interface Particle { mesh: THREE.Mesh; vel: THREE.Vector3; spin: THREE.Vector3; life: number; duration: number; size: number }
 interface Flash { mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>; life: number; duration: number; radius: number }
 interface Travel { head: THREE.Sprite; core: THREE.Mesh; trail: THREE.Mesh[]; curve: THREE.Curve<THREE.Vector3> | null; life: number; duration: number; color: THREE.Color; onArrive: boolean }
+interface VortexFx { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; life: number; duration: number; scale: number }
+interface SlashFx { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; life: number; duration: number; scale: number; spin: number }
 
 const easeOutCubic = (x: number) => 1 - (1 - x) ** 3;
 const easeInOut = (x: number) => x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
@@ -41,6 +46,7 @@ const tmpB = new THREE.Vector3();
 
 export class VfxSystem {
   readonly group = new THREE.Group();
+  private readonly atlas: VfxTextureAtlas;
   private readonly rings: Ring[] = [];
   private readonly sparks: Particle[] = [];
   private readonly shards: Particle[] = [];
@@ -48,13 +54,17 @@ export class VfxSystem {
   private readonly streaks: Particle[] = [];
   private readonly travels: Travel[] = [];
   private readonly spray: Particle[] = [];
-  private cursor = { ring: 0, spark: 0, shard: 0, flash: 0, streak: 0, travel: 0, spray: 0 };
+  private readonly vortices: VortexFx[] = [];
+  private readonly slashes: SlashFx[] = [];
+  private cursor = { ring: 0, spark: 0, shard: 0, flash: 0, streak: 0, travel: 0, spray: 0, vortex: 0, slash: 0 };
   private readonly palette = new Map<string, THREE.MeshBasicMaterial>();
   private readonly sprayMats: THREE.MeshBasicMaterial[];
   private sprayDebt = 0;
 
-  constructor() {
+  constructor(low = false) {
     this.group.name = 'vfx';
+    this.atlas = createVfxTextureAtlas(low);
+
     const ringGeo = new THREE.TorusGeometry(1, 0.05, 6, 64);
     for (let i = 0; i < RING_POOL; i++) {
       const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
@@ -63,7 +73,6 @@ export class VfxSystem {
     }
     const sparkGeo = new THREE.OctahedronGeometry(0.1);
     for (let i = 0; i < SPARK_POOL; i++) this.sparks.push(this.particle(sparkGeo, this.mat('#b9ff39')));
-    // Energy prism: a tall faceted triangular shard.
     const shardGeo = new THREE.CylinderGeometry(0, 0.16, 0.7, 3, 1);
     shardGeo.translate(0, 0.1, 0);
     for (let i = 0; i < SHARD_POOL; i++) this.shards.push(this.particle(shardGeo, this.mat('#b9ff39')));
@@ -95,7 +104,43 @@ export class VfxSystem {
     ];
     const dropGeo = new THREE.IcosahedronGeometry(0.08, 0);
     for (let i = 0; i < SPRAY_POOL; i++) this.spray.push(this.particle(dropGeo, this.sprayMats[i % 3]));
-    for (const hex of ['#b9ff39', '#ffcf73', '#66fbd8', '#ff6485', '#ff886a', '#fff4da', '#ff3d5e']) this.mat(hex);
+
+    // Studio vfx-kit pools: polar-twisted flowmap ground vortices + calligraphic sweeping energy slashes
+    const vortexGeo = createPolarRingGeometry(0.16, 1.0, 56, 8, 0.08);
+    for (let i = 0; i < VORTEX_POOL; i++) {
+      const mat = createGroundVortexMaterial(this.atlas.noise, {
+        flowTex: this.atlas.flowmap,
+        swirlTwist: 2.8,
+        spinSpeed: 2.4,
+        radialSpeed: 0.55,
+        hdrBoost: 1.4,
+        additive: true,
+      });
+      const mesh = this.hidden(new THREE.Mesh(vortexGeo, mat), 3);
+      this.vortices.push({ mesh, life: 0, duration: 0.65, scale: 2.5 });
+    }
+
+    const slashGeo = createArcRibbonGeometry({
+      radiusStart: 0.95,
+      radiusEnd: 1.15,
+      width: 0.44,
+      arcAngle: Math.PI * 1.45,
+      bankAngle: 0.35,
+      bankTwist: 0.65,
+      segsU: 48,
+      segsV: 4,
+    });
+    for (let i = 0; i < SLASH_POOL; i++) {
+      const mat = createEnergyRibbonMaterial(this.atlas.noise, {
+        scrollSpeed: 3.4,
+        hdrBoost: 1.55,
+        additive: true,
+      });
+      const mesh = this.hidden(new THREE.Mesh(slashGeo, mat), 4);
+      this.slashes.push({ mesh, life: 0, duration: 0.48, scale: 3.0, spin: i % 2 ? 1 : -1 });
+    }
+
+    for (const hex of ['#b9ff39', '#ffcf73', '#ffb838', '#66fbd8', '#38f5ff', '#ff6485', '#ff886a', '#fff4da', '#ff3d5e']) this.mat(hex);
   }
 
   private hidden<T extends THREE.Object3D>(obj: T, order = 3) {
@@ -108,7 +153,6 @@ export class VfxSystem {
   private particle(geo: THREE.BufferGeometry, mat: THREE.Material): Particle {
     return { mesh: this.hidden(new THREE.Mesh(geo, mat)), vel: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0, duration: 1, size: 1 };
   }
-  /** HDR additive palette material, cached per CSS hex. */
   private mat(hex: string) {
     const key = hex.toLowerCase();
     let m = this.palette.get(key);
@@ -119,7 +163,55 @@ export class VfxSystem {
     return m;
   }
 
-  /** Expanding torus shockwave. `normal` defaults to world up (flat on the deck). */
+  /** Polar flowmap shockwave disc (vfx-kit). */
+  spawnVortex(pos: THREE.Vector3, color: THREE.ColorRepresentation, scale = 3.0, duration = 0.65, normal?: THREE.Vector3) {
+    const fx = this.vortices[this.cursor.vortex];
+    this.cursor.vortex = (this.cursor.vortex + 1) % VORTEX_POOL;
+    const u = fx.mesh.material.uniforms;
+    scratch.set(color);
+    (u.uColorOuter.value as THREE.Color).copy(scratch).multiplyScalar(0.35);
+    (u.uColorMid.value as THREE.Color).copy(scratch);
+    (u.uColorInner.value as THREE.Color).copy(scratch).lerp(new THREE.Color('#ffffff'), 0.45);
+    (u.uColorHot.value as THREE.Color).set('#fff8e6');
+    u.uTime.value = 0;
+    u.uDissolve.value = 0;
+    u.uOpacity.value = 0.95;
+    fx.mesh.position.copy(pos);
+    if (!normal) fx.mesh.position.y += 0.1;
+    if (normal) fx.mesh.quaternion.setFromUnitVectors(Y, normal);
+    else fx.mesh.quaternion.identity();
+    fx.scale = scale;
+    fx.duration = Math.max(0.1, duration);
+    fx.life = 0;
+    fx.mesh.scale.setScalar(0.2);
+    fx.mesh.visible = true;
+  }
+
+  /** Calligraphic sweeping energy arc (vfx-kit). */
+  spawnSlash(pos: THREE.Vector3, color: THREE.ColorRepresentation, scale = 3.2, duration = 0.48, normal?: THREE.Vector3) {
+    const fx = this.slashes[this.cursor.slash];
+    this.cursor.slash = (this.cursor.slash + 1) % SLASH_POOL;
+    const u = fx.mesh.material.uniforms;
+    scratch.set(color);
+    (u.uColorOuter.value as THREE.Color).copy(scratch).multiplyScalar(0.45);
+    (u.uColorMid.value as THREE.Color).copy(scratch);
+    (u.uColorHot.value as THREE.Color).set('#f7ffef');
+    u.uTime.value = 0;
+    u.uDissolve.value = 0;
+    u.uOpacity.value = 1.0;
+    fx.mesh.position.copy(pos);
+    if (normal) fx.mesh.quaternion.setFromUnitVectors(Y, normal);
+    else fx.mesh.quaternion.identity();
+    fx.mesh.rotateZ((Math.random() - 0.5) * 0.65);
+    fx.mesh.rotateY(Math.random() * Math.PI * 2);
+    fx.scale = scale;
+    fx.duration = Math.max(0.1, duration);
+    fx.life = 0;
+    fx.mesh.scale.setScalar(scale * 0.55);
+    fx.mesh.visible = true;
+  }
+
+  /** Expanding torus shockwave. */
   spawnRing(pos: THREE.Vector3, color: THREE.ColorRepresentation, maxRadius = 3, duration = 0.55, normal?: THREE.Vector3, delay = 0, thick = 1) {
     const ring = this.rings[this.cursor.ring];
     this.cursor.ring = (this.cursor.ring + 1) % RING_POOL;
@@ -136,13 +228,11 @@ export class VfxSystem {
     ring.mesh.scale.setScalar(0.01);
   }
 
-  /** Dual concentric shockwave: a hot fast inner ring and a delayed wider thin outer ring. */
   spawnShockwave(pos: THREE.Vector3, color: THREE.ColorRepresentation, radius = 5, normal?: THREE.Vector3) {
     this.spawnRing(pos, color, radius * 0.62, 0.42, normal, 0, 2.2);
     this.spawnRing(pos, '#fff4da', radius, 0.75, normal, 0.08, 0.8);
   }
 
-  /** Upward/outward octahedron sparks. */
   spawnBurst(pos: THREE.Vector3, color = '#b9ff39', count = 14, power = 1) {
     const mat = this.mat(color);
     for (let i = 0; i < count; i++) {
@@ -160,7 +250,6 @@ export class VfxSystem {
     }
   }
 
-  /** Tumbling glowing energy-prism shards (gate shatter / core awakening). */
   spawnShards(pos: THREE.Vector3, color = '#b9ff39', count = 18, spread = 4, normal?: THREE.Vector3) {
     const mat = this.mat(color);
     const n = tmpN.copy(normal ?? Y);
@@ -186,7 +275,6 @@ export class VfxSystem {
     }
   }
 
-  /** Expanding additive flash sphere. */
   spawnFlash(pos: THREE.Vector3, color: THREE.ColorRepresentation, radius = 1.6, duration = 0.32) {
     const f = this.flashes[this.cursor.flash];
     this.cursor.flash = (this.cursor.flash + 1) % FLASH_POOL;
@@ -198,14 +286,12 @@ export class VfxSystem {
     f.mesh.visible = true;
   }
 
-  /** Orb collect: radiant pop — flash, small ring and sparks. */
   spawnPop(pos: THREE.Vector3, color: string) {
     this.spawnFlash(pos, color, 0.9, 0.22);
     this.spawnRing(pos, color, 1.1, 0.3, undefined, 0, 1.2);
     this.spawnBurst(pos, color, 7, 0.7);
   }
 
-  /** Boost surge: cyan speed streaks streaming back past the rider. */
   spawnStreaks(pos: THREE.Vector3, forward: THREE.Vector3, color = '#66fbd8', count = 16) {
     const mat = this.mat(color);
     tmpA.set(-forward.z, 0, forward.x).normalize();
@@ -225,7 +311,6 @@ export class VfxSystem {
     }
   }
 
-  /** A spark racing along a curve (gate → Fab X Core sky-conduit). */
   spawnTravel(curve: THREE.Curve<THREE.Vector3>, color = '#ffcf73', duration = 1.5) {
     const tr = this.travels[this.cursor.travel];
     this.cursor.travel = (this.cursor.travel + 1) % TRAVEL_POOL;
@@ -240,7 +325,6 @@ export class VfxSystem {
     for (const t of tr.trail) t.visible = true;
   }
 
-  /** One turquoise/foam droplet. */
   spawnSpray(pos: THREE.Vector3, vel: THREE.Vector3) {
     const p = this.spray[this.cursor.spray];
     this.cursor.spray = (this.cursor.spray + 1) % SPRAY_POOL;
@@ -253,7 +337,6 @@ export class VfxSystem {
     p.mesh.visible = true;
   }
 
-  /** Continuous frothy rooster-tail behind a rider skimming the sea. Call every frame while active. */
   emitSpray(pos: THREE.Vector3, forward: THREE.Vector3, speed: number, dt: number) {
     this.sprayDebt += dt * Math.min(140, 40 + speed * 3);
     tmpA.set(-forward.z, 0, forward.x).normalize();
@@ -268,8 +351,30 @@ export class VfxSystem {
     }
   }
 
-  /** Real-time dt: VFX keep breathing through hit-stop. */
   update(dt: number) {
+    for (const fx of this.vortices) {
+      if (!fx.mesh.visible) continue;
+      fx.life += dt;
+      const u = fx.life / fx.duration;
+      if (u >= 1) { fx.mesh.visible = false; continue; }
+      const uniforms = fx.mesh.material.uniforms;
+      uniforms.uTime.value = fx.life;
+      uniforms.uDissolve.value = Math.max(0, (u - 0.35) / 0.65);
+      uniforms.uOpacity.value = (1 - u) * 0.95;
+      fx.mesh.scale.setScalar(fx.scale * (0.25 + 0.75 * easeOutCubic(u)));
+    }
+    for (const fx of this.slashes) {
+      if (!fx.mesh.visible) continue;
+      fx.life += dt;
+      const u = fx.life / fx.duration;
+      if (u >= 1) { fx.mesh.visible = false; continue; }
+      const uniforms = fx.mesh.material.uniforms;
+      uniforms.uTime.value = fx.life;
+      uniforms.uDissolve.value = Math.max(0, (u - 0.3) / 0.7);
+      uniforms.uOpacity.value = 1 - u * u;
+      fx.mesh.rotateY(dt * 4.2 * fx.spin);
+      fx.mesh.scale.setScalar(fx.scale * (0.55 + 0.65 * easeOutCubic(u)));
+    }
     for (const ring of this.rings) {
       if (ring.delay > 0) {
         ring.delay -= dt;
@@ -351,5 +456,9 @@ export class VfxSystem {
     p.mesh.rotation.y += p.spin.y * dt;
     p.mesh.rotation.z += p.spin.z * dt;
     return true;
+  }
+
+  dispose() {
+    this.atlas.dispose();
   }
 }

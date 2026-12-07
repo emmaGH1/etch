@@ -17,6 +17,7 @@ import { renderHUD } from './hud';
 import { TRACK_LENGTH, type SiliconTrack } from './track';
 import { PHASES, type GameHudState } from './types';
 import { VfxSystem } from './vfx';
+import { createImpactPostPass, resetImpactPostUniforms, setImpactTargetWorldPos } from './vfx-kit';
 
 declare global {
   interface Window {
@@ -67,7 +68,7 @@ async function boot() {
   document.documentElement.dataset.gfx = tier;
   const shadowSize = tier === 'high' ? 2048 : 1024;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = tier !== 'low';
   // r187 folded PCFSoftShadowMap into PCFShadowMap (soft Vogel-disk PCF); `shadow.radius` sets the softness.
@@ -97,21 +98,36 @@ async function boot() {
   scene.add(sun, sun.target, new THREE.HemisphereLight('#d4ebff', '#caa47c', 0.38));
 
   const sky = makeSky(), sea = makeSea(tier === 'low');
-  scene.add(sky, sea.mesh, makeCoast(), makeClouds());
+  scene.add(sky, sea.mesh, makeCoast(sea.uniforms.uTime), makeClouds());
   const hero = buildHero();
   hero.group.traverse(o => { if (o instanceof THREE.Mesh && o.castShadow) o.receiveShadow = true; });
-  const vfx = new VfxSystem();
+  const vfx = new VfxSystem(tier !== 'high');
   scene.add(hero.group, vfx.group);
 
-  /* Post: HDR scene → selective bloom (only > 1.02 linear) → ACES + sRGB OutputPass. */
+  /* Post: HDR scene → selective bloom (only > 1.04 linear) → ACES + sRGB OutputPass → studio vfx-kit ImpactPostPass. */
   const samples = tier === 'low' ? 0 : tier === 'medium' ? 2 : 4;
   const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.32, 0.36, 1.02);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.26, 0.34, 1.04);
   bloom.enabled = tier !== 'low' || params.get('bloom') === '1';
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
+  const impactPass = createImpactPostPass(innerWidth / Math.max(1, innerHeight));
+  composer.addPass(impactPass);
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const fxTarget = new THREE.Vector3();
+  const fx = { shockP: 0, shockS: 0, impactT: 0, impactDur: 0.06, impactMode: 1, washT: 0, washDur: 0.25, chroma: 0, flash: 0 };
+  const triggerFx = (pos: THREE.Vector3, colA: string, colB: string, opts: { shock?: number; impact?: number; mode?: number; wash?: number; chroma?: number; flash?: number }) => {
+    fxTarget.copy(pos);
+    if (opts.shock) { fx.shockS = opts.shock; fx.shockP = 0.001; }
+    if (opts.impact && !reducedMotion.matches) { fx.impactT = opts.impact; fx.impactDur = opts.impact; fx.impactMode = opts.mode ?? 1; }
+    if (opts.wash) { fx.washT = opts.wash; fx.washDur = opts.wash; }
+    if (opts.chroma) fx.chroma = Math.max(fx.chroma, opts.chroma);
+    if (opts.flash) fx.flash = Math.max(fx.flash, opts.flash);
+    (impactPass.uniforms.uWashColorA.value as THREE.Color).set(colA);
+    (impactPass.uniforms.uWashColorB.value as THREE.Color).set(colB);
+  };
 
   /* Follow sun: texel-snapped orthographic shadow frustum centred on the action. */
   const axisR = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize();
@@ -181,18 +197,27 @@ async function boot() {
       }
       case 'phase':
         vfx.spawnRing(event.position, PHASES[event.phase].color, 1.9, 0.34);
+        vfx.spawnVortex(event.position, PHASES[event.phase].color, 2.2, 0.48);
         vfx.spawnFlash(event.position.setY(event.position.y + 0.9), PHASES[event.phase].color, 1.2, 0.22);
         break;
       case 'jump': vfx.spawnRing(event.position, '#fff4da', 1.6, 0.32); break;
       case 'land': vfx.spawnRing(event.position, '#fff4da', 1.1, 0.24, undefined, 0, 0.7); break;
-      case 'slam': vfx.spawnShockwave(event.position, '#ffcf73', 3.4); vfx.spawnBurst(event.position, '#ffcf73', 10, 0.8); break;
+      case 'slam':
+        vfx.spawnShockwave(event.position, '#ffcf73', 3.4);
+        vfx.spawnVortex(event.position, '#ffb838', 3.6, 0.55);
+        vfx.spawnBurst(event.position, '#ffcf73', 10, 0.8);
+        break;
       case 'boost':
         vfx.spawnRing(event.position, '#66fbd8', event.source === 'ramp' ? 5 : 3.6, 0.55);
+        vfx.spawnSlash(event.position, '#38f5ff', event.source === 'ramp' ? 3.2 : 2.3, 0.42, tangent);
         vfx.spawnStreaks(event.position, tangent, '#66fbd8', event.source === 'ramp' ? 26 : 16);
+        if (event.source === 'ramp') triggerFx(event.position, '#38f5ff', '#b9ff39', { shock: 0.55, chroma: 0.008, flash: 0.35 });
         break;
       case 'relay':
         vfx.spawnShockwave(event.position, '#b9ff39', 6, tangent);
+        vfx.spawnSlash(event.position, '#b9ff39', 4.4, 0.52, tangent);
         vfx.spawnShards(event.position, '#ffcf73', 14, 5, tangent);
+        triggerFx(event.position, '#b9ff39', '#ffcf73', { shock: 0.75, wash: 0.24, chroma: 0.008 });
         break;
       case 'sweeper': vfx.spawnBurst(event.position, event.phased ? '#66fbd8' : '#ff6485', event.phased ? 10 : 14); break;
       case 'gate-scan': vfx.spawnRing(track.surfacePoint(event.gate.s, 0, 3), '#66fbd8', 5.2, 0.6, tangent); break;
@@ -201,9 +226,12 @@ async function boot() {
         const gateTangent = track.sample(event.gate.s).tangent;
         if (event.proof.passed) {
           vfx.spawnShockwave(p, '#b9ff39', 7, gateTangent);
+          vfx.spawnVortex(p, '#b9ff39', 4.6, 0.7, gateTangent);
+          vfx.spawnSlash(p, '#38f5ff', 4.8, 0.52, gateTangent);
           vfx.spawnShards(p, '#b9ff39', 24, 8, gateTangent);
           vfx.spawnFlash(p, '#b9ff39', 3.5, 0.3);
           vfx.spawnBurst(p, '#b9ff39', 18);
+          triggerFx(p, '#b9ff39', '#ffcf73', { shock: 0.85, impact: 0.06, mode: event.gate.index % 2 ? 1 : 3, wash: 0.26, chroma: 0.009, flash: 0.5 });
           const curve = course?.conduitCurve(event.gate.index);
           if (curve) vfx.spawnTravel(curve, '#ffcf73', 1.7);
           if (event.gate.index === 5 && course) {
@@ -212,15 +240,20 @@ async function boot() {
           }
         } else {
           vfx.spawnRing(p, '#ff6485', 3.4, 0.5, gateTangent);
+          vfx.spawnVortex(p, '#ff3d5e', 3.4, 0.55, gateTangent);
           vfx.spawnBurst(p, '#ff886a', 10, 0.7);
+          triggerFx(p, '#ff3d5e', '#ffcf73', { impact: 0.055, mode: 4, wash: 0.22, chroma: 0.016 });
         }
         break;
       }
       case 'core':
         if (course) {
           vfx.spawnShockwave(course.corePoint, '#ffcf73', 18);
+          vfx.spawnVortex(course.corePoint, '#ffcf73', 12, 1.1);
+          vfx.spawnSlash(course.corePoint, '#b9ff39', 9, 0.75);
           vfx.spawnShards(course.corePoint, '#ffcf73', 30, 9);
           vfx.spawnFlash(course.corePoint, '#fff4da', 7, 0.6);
+          triggerFx(course.corePoint, '#ffcf73', '#b9ff39', { shock: 0.95, impact: 0.07, mode: 0, wash: 0.35, chroma: 0.01, flash: 0.65 });
         }
         vfx.spawnBurst(event.position, '#ffcf73', 28);
         break;
@@ -296,6 +329,7 @@ async function boot() {
     renderer.setSize(innerWidth, innerHeight, false);
     composer.setPixelRatio(ratio);
     composer.setSize(innerWidth, innerHeight);
+    impactPass.uniforms.uAspect.value = innerWidth / Math.max(1, innerHeight);
     hud?.update(game.hudState, game.showPortraitGate);
   };
   addEventListener('resize', resize);
@@ -308,6 +342,33 @@ async function boot() {
     const dt = Math.max(0, Math.min(timer.getDelta(), 0.1)), time = Math.max(0, timer.getElapsed());
     game.update(dt, time);
     sea.uniforms.uTime.value = time;
+    if (fx.shockS > 0 || fx.impactT > 0 || fx.washT > 0 || fx.chroma > 0 || fx.flash > 0) {
+      const u = impactPass.uniforms;
+      u.uTime.value = time;
+      const visibleTarget = setImpactTargetWorldPos(impactPass, fxTarget, camera);
+      if (fx.shockS > 0 && visibleTarget) {
+        fx.shockP = Math.min(1, fx.shockP + dt * 2.2);
+        u.uShockwaveProgress.value = fx.shockP;
+        u.uShockwaveStrength.value = fx.shockS;
+        if (fx.shockP >= 1) { fx.shockS = 0; fx.shockP = 0; u.uShockwaveStrength.value = 0; }
+      } else {
+        u.uShockwaveStrength.value = 0;
+        if (!visibleTarget) { fx.shockS = 0; fx.shockP = 0; }
+      }
+      if (fx.impactT > 0) {
+        fx.impactT = Math.max(0, fx.impactT - dt);
+        u.uImpactFrame.value = (fx.impactT / fx.impactDur) * 0.65;
+        u.uImpactMode.value = fx.impactMode;
+      } else u.uImpactFrame.value = 0;
+      if (fx.washT > 0) {
+        fx.washT = Math.max(0, fx.washT - dt);
+        u.uColorWash.value = (fx.washT / fx.washDur) * 0.34;
+      } else u.uColorWash.value = 0;
+      fx.chroma = Math.max(0, fx.chroma - dt * 0.055);
+      fx.flash = Math.max(0, fx.flash - dt * 2.2);
+      u.uChroma.value = fx.chroma;
+      u.uFlash.value = fx.flash;
+    } else resetImpactPostUniforms(impactPass);
     composer.render(dt);
     const now = performance.now();
     if (now >= nextHud) {

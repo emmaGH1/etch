@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { SUN_DIR } from './env';
 import type { RiderFrame, WorldEvent } from './game';
+import { createUberToonMaterial } from './shaders/uberToon';
 import { GAP_END, GAP_START, RELAY_S, sampleSweeper, SiliconTrack, TRACK_LENGTH, type TrackSample } from './track';
 import { PHASES, type GameHudState, type GateLane, type GateSpec } from './types';
 import {
@@ -77,6 +79,17 @@ function makeShared() {
     balloonX: std({ map: balloonTex('xlayer'), roughness: 0.62 }),
     mural: std({ map: MURAL, emissiveMap: MURAL, roughness: 0.62, emissive: '#ffffff', emissiveIntensity: 0.06 }),
     balloonStripe: std({ map: balloonTex('stripe'), roughness: 0.62 }),
+    moss: createUberToonMaterial({
+      colorA: '#57cf58',
+      colorB: '#2d933f',
+      patternMode: 2,
+      sunDir: SUN_DIR,
+      rimColor: '#d9ff70',
+      rimStrength: 0.22,
+      inkStrength: 0.42,
+      flatShading: true,
+    }),
+    flower: glow('#ffe14d', 1.55),
   };
   for (const value of Object.values(s)) {
     if (value instanceof THREE.Texture) value.userData.shared = true;
@@ -209,6 +222,16 @@ function palm(parent: THREE.Object3D, p: V3, height: number, lean: number, seed:
   for (let k = 0; k < 8; k++) mesh(crown, frondGeometry(), S.frond, [0, 0, 0], [0, k * Math.PI / 4 + seed, 0], 0.9 + 0.12 * Math.sin(k * 3 + seed));
   for (let k = 0; k < 3; k++) mesh(crown, new THREE.SphereGeometry(0.17, 8, 6), S.basket, [Math.cos(k * 2.1) * 0.22, -0.2, Math.sin(k * 2.1) * 0.22]);
   return g;
+}
+
+/** Overgrown stylized moss & golden wildflower mound cluster (collapsed by Baker). */
+function mossCluster(parent: THREE.Object3D, p: V3, scale = 1, seed = 1) {
+  const S = shared(), g = add(parent, new THREE.Group(), p, [0, seed * 1.4, 0], scale);
+  mesh(g, new THREE.IcosahedronGeometry(0.95, 1), S.moss, [0, 0.35, 0], [0, 0.3, 0], [1.15, 0.72, 1]);
+  mesh(g, new THREE.IcosahedronGeometry(0.68, 1), S.moss, [0.75, 0.25, 0.28], [0, 1.1, 0], [1, 0.75, 0.9]);
+  mesh(g, new THREE.IcosahedronGeometry(0.56, 1), S.moss, [-0.62, 0.22, -0.35], [0, 2.2, 0], [0.95, 0.7, 1.1]);
+  mesh(g, new THREE.OctahedronGeometry(0.14, 0), S.flower, [0.18, 1.02, 0.25]);
+  mesh(g, new THREE.OctahedronGeometry(0.11, 0), S.flower, [0.85, 0.74, 0.3]);
 }
 
 /** Collapses static meshes into one merged mesh per material. */
@@ -495,6 +518,8 @@ export class CourseView {
     for (const [x, y] of [[0, 0], [2, 0], [1, 1], [0, 2], [2, 2]]) mesh(mark, new THREE.BoxGeometry(1.55, 1.55, 0.04), S.limeSoft, [(x - 1.9) * 1.65, (1 - y) * 1.65, 0]);
     for (const [x, w] of [[3.4, 0.64], [4.25, 0.3]]) mesh(mark, new THREE.BoxGeometry(w * 1.65, 4.85, 0.04), S.limeSoft, [(x - 1.9) * 1.65 + 0.5, 0, 0]);
     mesh(g, new THREE.PlaneGeometry(18, 18).rotateX(-Math.PI / 2), S.foam, [0, -deckY + 0.05, 11.8]);
+    mossCluster(g, [-6.8, 0.02, 7.5], 1.15, 1);
+    mossCluster(g, [6.8, 0.02, 16.5], 1.25, 2);
     this.bake(g);
   }
 
@@ -555,6 +580,8 @@ export class CourseView {
     palm(g, [6.8, 1.5, 3.2], 7.5, 0.6, 1);
     palm(g, [-6.2, 1.5, -3.8], 6.2, -0.5, 2);
     palm(g, [-3.5, 1.5, 6.6], 8.2, 0.4, 3);
+    mossCluster(g, [3.6, 1.5, 4.1], 1.05, 3);
+    mossCluster(g, [-4.3, 1.5, -2.8], 1.15, 4);
     standSign(g, 'WAFER REEF', 'ZONE 02 · NAND BUS', CYAN, 5.2, 0.9, [2.5, 3.4, 7.2], Math.PI / 2 + 0.5, 1.5);
     this.bake(g);
     const beacon = this.place(new THREE.Group());
@@ -594,6 +621,8 @@ export class CourseView {
     mesh(g, extrude(archShape(0.9, 0, 1.4), 0.3, 0.03), S.obsidian, [-2.82, 1.7, 0], [0, -Math.PI / 2, 0]);
     palm(g, [5.5, 1.7, -4.5], 6.8, 0.5, 4);
     palm(g, [4.2, 1.7, 5.6], 7.6, -0.4, 5);
+    mossCluster(g, [-2.7, 1.7, 2.3], 1.0, 5);
+    mossCluster(g, [2.6, 1.7, -2.6], 1.2, 6);
     standSign(g, 'COPPER SAILS', 'ZONE 03 · LIVE CHIP', GOLD, 5.2, 0.9, [-3.2, 3.6, 7.0], -Math.PI / 2 - 0.5, 1.7);
     this.bake(g);
     this.sails = this.place(new THREE.Group());
@@ -649,6 +678,8 @@ export class CourseView {
     mesh(g, new THREE.BoxGeometry(0.3, 2.2, 0.3), S.obsidian, [x0 - R - 2.3, base + R + 1.1, 0]);
     palm(g, [x0 - R - 2.5, base + R + 0.25, -L / 2 + 1.5], 5.6, 0.4, 6);
     palm(g, [x0 - R - 2.5, base + R + 0.25, L / 2 - 1.5], 6.2, -0.3, 7);
+    mossCluster(g, [x0 - R - 2.4, base + R + 0.25, -L / 2 + 4.5], 1.1, 7);
+    mossCluster(g, [x0 - R - 2.4, base + R + 0.25, L / 2 - 4.5], 1.15, 8);
     mesh(g, new THREE.PlaneGeometry(26, 34).rotateX(-Math.PI / 2), S.foam, [0, 0.05, 0]);
     this.bake(g);
   }
@@ -741,6 +772,10 @@ export class CourseView {
     palm(g, [21, 0, -14], 8.2, -0.5, 9);
     palm(g, [-20, 0, -34], 6.6, 0.3, 10);
     palm(g, [20, 0, -32], 7.0, -0.3, 11);
+    mossCluster(g, [-12.2, 0.05, facadeZ + 2.4], 1.85, 9);
+    mossCluster(g, [12.2, 0.05, facadeZ + 2.4], 1.85, 10);
+    mossCluster(g, [-16.6, 1.35, facadeZ + 2.1], 1.35, 11);
+    mossCluster(g, [16.6, 1.35, facadeZ + 2.1], 1.35, 12);
     // Sky beam when the core wakes.
     const beamU = { uColor: { value: hdr(GOLD, 2.2) }, uTime: { value: 0 }, uAlpha: { value: 0 } };
     const beam = mesh(g, new THREE.CylinderGeometry(1.4, 3.2, 220, 24, 1, true).translate(0, 110, 0),
@@ -779,33 +814,46 @@ export class CourseView {
     const lanes = [...spec.lanes].sort((a, b) => a.offset - b.offset);
     lanes.forEach((lane: GateLane, i) => {
       const color = new THREE.Color(PHASES[lane.phase].color);
-      const w = Math.min(lane.width - 0.4, 3.8);
-      const bMat = this.own(glow(color, 2.4));
+      const w = Math.min(lane.width - 0.35, 3.85);
+      const bMat = this.own(glow(color, 2.4, { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
       beacons.push({ mat: bMat, color });
-      mesh(g, rbox(w, 0.92, 0.5, 0.1), S.obsidian, [lane.offset, 6.6, 0]);
-      mesh(g, new THREE.BoxGeometry(w - 0.1, 0.09, 0.56), bMat, [lane.offset, 6.13, 0]);
-      for (const dx of [-w / 2 + 0.3, w / 2 - 0.3]) mesh(g, new THREE.CylinderGeometry(0.035, 0.035, 0.7, 6), S.gold, [lane.offset + dx, 7.3, 0]);
-      const main = spec.index === 5 ? 'ANY PHASE' : `${lane.phase} ${lane.bitLabel}${spec.index === 4 && lane.isCorrect ? ' / CLOCK' : ''}`;
-      signPlane(g, main, lane.tag, PHASES[lane.phase].color, w - 0.14, 0.74, [lane.offset, 6.62, 0.26]);
+      mesh(g, rbox(w, 1.14, 0.52, 0.1), S.obsidian, [lane.offset, 6.52, 0]);
+      mesh(g, new THREE.BoxGeometry(w - 0.08, 0.1, 0.58), bMat, [lane.offset, 5.93, 0]);
+      for (const dx of [-w / 2 + 0.3, w / 2 - 0.3]) mesh(g, new THREE.CylinderGeometry(0.035, 0.035, 0.65, 6), S.gold, [lane.offset + dx, 7.34, 0]);
+      const keyNum = PHASES[lane.phase].key;
+      const main = spec.index === 5
+        ? 'ANY PHASE · ENTER CORE'
+        : lane.isCorrect
+          ? `PRESS ${keyNum} · ${lane.phase} ${lane.bitLabel}${spec.index === 4 ? ' / CLOCK' : ''}`
+          : `${lane.phase} ${lane.bitLabel} · KEY ${keyNum}`;
+      const sub = spec.index === 5 ? lane.tag : lane.isCorrect ? `✓ PASS · ${lane.tag.replace(/ · PASS$/, '')}` : lane.tag;
+      signPlane(g, main, sub, PHASES[lane.phase].color, w - 0.14, 0.96, [lane.offset, 6.54, 0.27]);
       // Holographic laser-glass curtain.
       const u: CurtainUniforms = {
-        uColor: { value: color.clone() }, uTime: { value: 0 }, uAlpha: { value: lane.isCorrect ? 0.8 : 0.62 },
+        uColor: { value: color.clone() }, uTime: { value: 0 }, uAlpha: { value: lane.isCorrect ? 0.84 : 0.62 },
         uShatter: { value: 0 }, uScan: { value: 0 }, uSeed: { value: spec.index * 7.1 + i * 3.3 },
       };
-      const curtain = mesh(g, new THREE.PlaneGeometry(lane.width - 0.14, 5.9), this.own(fxMaterial(curtainFrag, u, { transparent: true, depthWrite: false, side: THREE.DoubleSide })), [lane.offset, 2.98, 0]);
+      const curtain = mesh(g, new THREE.PlaneGeometry(lane.width - 0.14, 5.8), this.own(fxMaterial(curtainFrag, u, { transparent: true, depthWrite: false, side: THREE.DoubleSide })), [lane.offset, 2.94, 0]);
       curtain.userData.dynamic = true;
       curtain.renderOrder = 2;
       curtains.push({ mesh: curtain, u, color });
-      // Approach lane guidance on the deck.
+      // Extended high-contrast approach lane guidance carpets on the deck (30m ahead of gate).
       if (spec.index < 5) {
-        const half = Math.min(lane.width * 0.42, 0.75);
-        const tint = this.own(new THREE.MeshBasicMaterial({ map: S.lanes, color: color.clone().multiplyScalar(lane.isCorrect ? 1.9 : 0.9), transparent: true, opacity: lane.isCorrect ? 0.9 : 0.4, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-        mesh(this.group, sweep(t, spec.s - 17, spec.s - 0.6, [[lane.offset - half, 0.016], [lane.offset + half, 0.016]], { uLateral: true, uOffset: half - lane.offset, uScale: half * 2, vScale: 3, step: 0.5 }), tint).userData.dynamic = true;
+        const sStart = Math.max(2, spec.s - 30);
+        const half = Math.min(lane.width * 0.43, 0.92);
+        const tint = this.own(new THREE.MeshBasicMaterial({ map: S.lanes, color: color.clone().multiplyScalar(lane.isCorrect ? 2.2 : 0.78), transparent: true, opacity: lane.isCorrect ? 0.98 : 0.34, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        mesh(this.group, sweep(t, sStart, spec.s - 0.6, [[lane.offset - half, 0.017], [lane.offset + half, 0.017]], { uLateral: true, uOffset: half - lane.offset, uScale: half * 2, vScale: 2.8, step: 0.5 }), tint).userData.dynamic = true;
+        if (lane.isCorrect) {
+          for (const edgeSide of [-1, 1]) {
+            const ex = lane.offset + edgeSide * (half + 0.08);
+            mesh(this.group, sweep(t, sStart, spec.s - 0.6, [[ex - 0.055, 0.02], [ex + 0.055, 0.02]], { step: 0.5 }), bMat).userData.dynamic = true;
+          }
+        }
       }
       if (i > 0) {
         const prev = lanes[i - 1], x = ((prev.offset + prev.width / 2) + (lane.offset - lane.width / 2)) / 2;
-        mesh(g, rbox(0.16, 6.1, 0.16, 0.05), S.white, [x, 3.05, 0]);
-        mesh(this.group, sweep(t, spec.s - 18, spec.s, [[x - 0.05, 0.02], [x + 0.05, 0.02]], { step: 0.5 }), S.white);
+        mesh(g, rbox(0.16, 5.95, 0.16, 0.05), S.white, [x, 2.98, 0]);
+        mesh(this.group, sweep(t, Math.max(2, spec.s - 30), spec.s, [[x - 0.05, 0.022], [x + 0.05, 0.022]], { step: 0.5 }), S.white);
       }
     });
     const visual: GateVisual = { spec, arch, beacons, curtains, passT: 0, fail: 0 };
@@ -907,6 +955,8 @@ export class CourseView {
 
   update(frame: Readonly<RiderFrame>, time: number, dt: number, hud?: Readonly<GameHudState>) {
     const S = shared();
+    const traceHex = hud?.screen === 'playing' ? PHASES[frame.phase].color : '#ffc46b';
+    S.bus.color.lerp(tmpColor.set(traceHex).multiplyScalar(1.85), 1 - Math.exp(-10 * Math.max(0.001, dt)));
     S.bus.map!.offset.y = -time * 1.1;
     S.lanes.offset.y = -time * 1.6;
     S.pad.map!.offset.y = -time * 3.2;

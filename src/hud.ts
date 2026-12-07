@@ -1,4 +1,4 @@
-import { PHASES, type CircuitProofRecord, type GameHudState, type PlayerPhase, type ProcessorMeta } from './types';
+import { PHASES, type CircuitProofRecord, type GameHudState, type GateSpec, type PlayerPhase, type ProcessorMeta } from './types';
 import { CHAIN_ID, hasFeaturedTruthTable, PROCESSOR_COUNT, stampReceiptWithWallet, usesRelayXor } from './xlayer/tapeout';
 
 export interface HudControls {
@@ -17,6 +17,20 @@ const PHASE_VERB: Record<PlayerPhase, string> = { SIGNAL: 'JUMP', GROUND: 'MAGNE
 const format = new Intl.NumberFormat('en-US');
 const text = (el: HTMLElement, value: string) => { if (el.textContent !== value) el.textContent = value; };
 const XMARK = '<i class="xm" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><b></b><b></b></i>';
+/** Bit-Buddy courier portrait. Inline SVG, no namespace attribute and no external refs (DeWEB §7); visor glyph reacts to #hud[data-phase]. */
+const BUDDY = `<svg class="buddy" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+  <path class="bb-body" d="M10 64 L16 54 H48 L54 64 Z"/>
+  <path class="bb-ant" d="M32 13 V6"/><circle class="bb-tip" cx="32" cy="5" r="3.2"/>
+  <path class="bb-pod" d="M8 26 H14 V40 H8 Z M50 26 H56 V40 H50 Z"/>
+  <path class="bb-head" d="M14 22 L22 13 H42 L50 22 V42 L42 51 H22 L14 42 Z"/>
+  <path class="bb-visor" d="M18 24 H46 L44 40 H20 Z"/>
+  <path class="bb-glow" d="M21 26.5 H43 L41.6 37.5 H22.4 Z"/>
+  <path class="bb-g bb-g1" d="M29.5 29.5 L33 27.5 V36.5"/>
+  <rect class="bb-g bb-g0" x="28.4" y="27.6" width="7.2" height="8.8" rx="3.2"/>
+  <path class="bb-g bb-gc" d="M29 27.5 V36.5 M35 27.5 V36.5"/>
+  <path class="bb-vent" d="M26 45.5 H38"/><path class="bb-cheek" d="M17 31 L15 35 M47 31 L49 35"/>
+</svg>`;
+type GuideMatch = 'scan' | 'ready' | 'switch';
 /** Toast stays fully expanded this long after a new proof, then compacts to keep the skyway clear. */
 const TOAST_FULL_MS = 4200;
 
@@ -28,12 +42,12 @@ const chipTag = (r: Pick<CircuitProofRecord, 'processorName' | 'circuitId'>) => 
 export function renderHUD(root: HTMLElement, controls: HudControls) {
   root.innerHTML = `
     <nav class="toolbar" aria-label="Session controls">
-      <button type="button" class="tb rpc" data-testid="rpc-toggle" aria-pressed="true"><i class="led" aria-hidden="true"></i>RPC: <b data-rpc>LIVE</b></button>
-      <button type="button" class="tb" data-mute aria-pressed="false">SOUND ON</button>
+      <button type="button" class="tb rpc" data-testid="rpc-toggle" aria-pressed="true"><i class="led" aria-hidden="true"></i><span>RPC</span><b data-rpc>LIVE</b></button>
+      <button type="button" class="tb snd" data-mute aria-pressed="false"><i aria-hidden="true">♪</i><span data-mute-label>SOUND ON</span></button>
       <button type="button" class="tb quit" data-quit hidden>CHIPS</button>
       <details class="help" data-help>
         <summary class="tb" aria-label="Controls" title="Controls">?</summary>
-        <div class="help-pop hw" role="note">
+        <div class="help-pop" role="note">
           <b>CONTROLS</b>
           <dl>
             <dt>A D · ← →</dt><dd>Carve lanes</dd>
@@ -47,39 +61,43 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
       </details>
     </nav>
 
-    <section class="title-card hw" data-title aria-labelledby="title-header">
-      <div class="badge">${XMARK}<span>ETCH · X ||</span><small>v2 · X LAYER #${CHAIN_ID}</small></div>
-      <h1 id="title-header">SILICON SKYWAY</h1>
-      <p class="sub">Surf 560m over live X Layer × TapeOut silicon chips — zero login, zero gas</p>
-      <ul class="quick" aria-label="Phase keys">${(Object.keys(PHASES) as PlayerPhase[]).map(key =>
-        `<li style="--pc:${PHASES[key].color}"><kbd>${PHASES[key].key}</kbd><b>${key}</b><span>${PHASE_VERB[key][0]}${PHASE_VERB[key].slice(1).toLowerCase()}</span></li>`).join('')}</ul>
+    <section class="title-card" data-title aria-labelledby="title-header">
+      <div class="tc-hero">
+        <p class="tc-tag">${XMARK}<span>X LAYER × ${PROCESSOR_COUNT} CHIPS</span><small>#${CHAIN_ID}</small></p>
+        <h1 id="title-header"><span class="mark">ETCH</span><span class="kicker">SILICON SKYWAY</span></h1>
+        <p class="hook">Surf live silicon. Match each gate's bit to flip it. No login, no gas.</p>
+        <button class="cta play" type="button" data-testid="play"><span>PLAY</span><i aria-hidden="true">▸</i></button>
+      </div>
       <div class="picker">
-        <div class="picker-head"><span>PROCESSOR</span><span class="spec" data-spec aria-label="Hardware spec"></span></div>
-        <select id="chip-preset" data-preset aria-label="Featured processors"></select>
-        <form data-chip-form class="chip-input">
-          <input id="chip-id" data-chip-id type="number" min="0" max="${PROCESSOR_COUNT - 1}" step="1" required placeholder="#0–${PROCESSOR_COUNT - 1}" aria-label="Any TapeOut processor (0–${PROCESSOR_COUNT - 1})">
-          <button type="submit" data-load>LOAD CHIP</button>
-        </form>
+        <div class="picker-head"><span>CHIP</span><span class="spec" data-spec aria-label="Hardware spec"></span></div>
+        <div class="chip-row">
+          <select id="chip-preset" data-preset aria-label="Featured processors"></select>
+          <form data-chip-form class="chip-input">
+            <input id="chip-id" data-chip-id type="number" min="0" max="${PROCESSOR_COUNT - 1}" step="1" required placeholder="#0–${PROCESSOR_COUNT - 1}" aria-label="Any TapeOut processor (0–${PROCESSOR_COUNT - 1})">
+            <button type="submit" data-load>LOAD CHIP</button>
+          </form>
+        </div>
         <p class="chip-meta" data-meta></p>
         <p class="status-note" data-load-note role="status"></p>
       </div>
-      <button class="cta play" type="button" data-testid="play"><span>PLAY</span><i aria-hidden="true">▸</i></button>
-      <div class="title-controls">A/D carve · W boost · SPACE jump · 1/2/3 phase · ENTER play</div>
     </section>
 
     <section class="run-hud" data-run hidden aria-label="Run status">
-      <div class="plate hw">
-        <div class="plate-head">${XMARK}<b>ETCH</b><i>·</i><span data-processor></span></div>
-        <div class="score-row"><small>SCORE</small><strong data-score>0</strong><span class="combo" data-combo>×1</span></div>
-        <div class="gate-pips" aria-label="Completed gates">${[1, 2, 3, 4, 5].map(i => `<span data-pip="${i}">${i}</span>`).join('')}</div>
-        <small class="chain" data-rpc-state></small>
-        <small class="run-detail" data-detail></small>
+      <div class="plate">
+        <div class="pilot">${BUDDY}</div>
+        <div class="plate-body">
+          <div class="plate-head">${XMARK}<b>ETCH</b><span data-processor></span></div>
+          <div class="score-row"><div class="score-box"><small>SCORE</small><strong data-score>0</strong></div><span class="combo" data-combo>×1</span></div>
+          <div class="gate-pips" aria-label="Completed gates">${[1, 2, 3, 4, 5].map(i => `<span data-pip="${i}"><i>${i}</i></span>`).join('')}</div>
+          <small class="chain" data-rpc-state></small>
+          <small class="run-detail" data-detail></small>
+        </div>
       </div>
-      <div class="gate-guide" data-guide><b data-gate-title></b><small data-gate-hint></small></div>
+      <div class="gate-guide" data-guide data-match="ready"><b data-gate-title></b><strong class="gate-action" data-gate-action></strong><small data-gate-hint></small></div>
       <p class="banner" data-banner role="status" hidden></p>
-      <div class="dock hw">
+      <div class="dock">
         <div class="phase-dock" aria-label="Rider phase">${(Object.keys(PHASES) as PlayerPhase[]).map(key =>
-          `<button type="button" data-phase="${key}" aria-pressed="false" style="--pc:${PHASES[key].color}"><kbd>${PHASES[key].key}</kbd><b>${key}${key === 'CLOCK' ? ' ||' : ''}</b><small>${PHASE_VERB[key]}</small></button>`).join('')}</div>
+          `<button type="button" data-phase="${key}" data-needed="false" aria-pressed="false" aria-label="${key} phase, bit ${PHASES[key].bit}, key ${PHASES[key].key}" style="--pc:${PHASES[key].color}"><span class="bit">${PHASES[key].bit}</span><b>${key}</b><small><kbd>${PHASES[key].key}</kbd>${PHASE_VERB[key]}</small></button>`).join('')}</div>
         <div class="speedbar"><strong data-speed>0</strong><small>KM/H</small><progress data-progress value="0" max="100" aria-label="Course progress"></progress></div>
       </div>
     </section>
@@ -90,11 +108,11 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
       <button type="button" data-jump>JUMP</button>
     </div>
 
-    <section class="victory hw" data-victory data-testid="run-receipt" role="dialog" aria-modal="true" aria-labelledby="victory-heading" hidden>
+    <section class="victory" data-victory data-testid="run-receipt" role="dialog" aria-modal="true" aria-labelledby="victory-heading" hidden>
       <header class="v-head">
         <div class="rank" data-rank aria-label="Rank">S</div>
         <div class="v-title">
-          <small>ETCH · VERIFIABLE RUN CARD · CHAIN #${CHAIN_ID}</small>
+          <small>${XMARK}VERIFIABLE RUN CARD · CHAIN #${CHAIN_ID}</small>
           <h2 id="victory-heading">Fab X Core awake</h2>
           <p class="v-chip" data-v-chip></p>
         </div>
@@ -105,14 +123,13 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
         <div><dt>ORBS</dt><dd data-v-orbs></dd></div>
         <div><dt>CONSENSUS</dt><dd data-v-consensus></dd></div>
       </dl>
+      <div class="actions"><button class="cta" type="button" data-retry>PLAY AGAIN</button><button type="button" data-title-back>CHOOSE CHIP</button><button type="button" class="stamp" data-stamp>STAMP WITH WALLET</button></div>
       <p class="v-result" data-result></p>
       <div class="proof-scroll"><table><thead><tr><th>Gate</th><th>Read-only call</th><th>Pinned block</th><th>Operators</th></tr></thead><tbody data-proofs></tbody></table></div>
-      <p class="deweb">${XMARK}<span>TapeKit §7 DeWEB · 100% ON-CHAIN · ZERO EXTERNAL ASSETS</span></p>
-      <div class="actions"><button class="cta" type="button" data-retry>PLAY AGAIN</button><button type="button" data-title-back>CHOOSE CHIP</button><button type="button" data-stamp>STAMP WITH WALLET</button></div>
-      <small class="signature" data-signature role="status"></small>
+      <footer class="v-foot"><p class="deweb">${XMARK}<span>TapeKit §7 DeWEB · 100% ON-CHAIN · ZERO EXTERNAL ASSETS</span></p><small class="signature" data-signature role="status"></small></footer>
     </section>
 
-    <section class="portrait hw" data-portrait role="dialog" aria-modal="true" aria-labelledby="portrait-heading" hidden>
+    <section class="portrait" data-portrait role="dialog" aria-modal="true" aria-labelledby="portrait-heading" hidden>
       <div class="rotate" aria-hidden="true"><i></i></div>
       <h2 id="portrait-heading">Rotate for a wider view</h2>
       <p>Landscape shows more of the skyway, the upcoming lanes and the live gate proofs.</p>
@@ -127,7 +144,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
   const help = $<HTMLDetailsElement>('[data-help]');
   const phases = [...root.querySelectorAll<HTMLButtonElement>('[data-phase]')], pips = [...root.querySelectorAll<HTMLElement>('[data-pip]')];
   const banner = $('[data-banner]'), guide = $('[data-guide]'), touch = $('[data-touch]'), stick = $('[data-stick]'), jump = $('[data-jump]');
-  const gateTitle = $('[data-gate-title]'), gateHint = $('[data-gate-hint]'), progress = $<HTMLProgressElement>('[data-progress]');
+  const gateTitle = $('[data-gate-title]'), gateHint = $('[data-gate-hint]'), gateAction = $('[data-gate-action]'), muteLabel = $('[data-mute-label]'), progress = $<HTMLProgressElement>('[data-progress]');
   const processor = $('[data-processor]'), rpcState = $('[data-rpc-state]'), speed = $('[data-speed]'), score = $('[data-score]'), combo = $('[data-combo]'), detail = $('[data-detail]');
   const loadNote = $('[data-load-note]'), meta = $('[data-meta]'), spec = $('[data-spec]'), result = $('[data-result]');
   const toast = $('[data-testid="eval-toast"]'), toastText = $('[data-toast-text]');
@@ -142,6 +159,8 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
   let pointer: number | null = null;
   let stamping = false;
   let lastScore = -1;
+  let shownBanner = '';
+  let shownAction = '';
 
   function button(el: HTMLElement, action: () => void) {
     el.addEventListener('click', e => { action(); if (e.detail > 0) el.blur(); });
@@ -291,7 +310,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
     text(rpcLabel, state.rpcCut ? 'CUT' : 'LIVE');
     rpc.setAttribute('aria-pressed', String(!state.rpcCut));
     rpc.title = state.rpcCut ? 'Reconnect X Layer RPC. Closed gates do not open offline.' : 'Cut X Layer RPC to test fail-closed verification.';
-    text(mute, state.muted ? 'SOUND OFF' : 'SOUND ON');
+    text(muteLabel, state.muted ? 'SOUND OFF' : 'SOUND ON');
     mute.setAttribute('aria-pressed', String(state.muted));
     portrait.hidden = !portraitVisible;
     root.classList.toggle('portrait-gated', portraitVisible);
@@ -316,7 +335,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
     if (state.screen === 'victory') showReceipt(state);
     if (!playing) return;
     text(processor, state.processor.name.toUpperCase());
-    text(rpcState, `DeWEB · X LAYER #${CHAIN_ID} · ${state.rpcCut ? 'RPC CUT' : `${state.consensusMode === 'OFFLINE' ? '2/2 READY' : `${state.consensusMode} RPC`}`}${state.blockNumber === null ? '' : ` · #${format.format(state.blockNumber)}`}`);
+    text(rpcState, `X LAYER #${CHAIN_ID} · ${state.rpcCut ? 'RPC CUT' : `${state.consensusMode === 'OFFLINE' ? '2/2' : state.consensusMode}`}${state.blockNumber === null ? '' : ` · #${format.format(state.blockNumber)}`}`);
     text(speed, String(Math.round(state.speedKmh)));
     if (state.score !== lastScore) {
       if (lastScore >= 0 && state.score > lastScore) { score.classList.remove('bump'); void score.offsetWidth; score.classList.add('bump'); }
@@ -333,27 +352,48 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
     const s = state.progressPct * 5.6, distance = next ? Math.max(0, Math.round(next.s - s)) : 0;
     pips.forEach((pip, i) => pip.classList.toggle('next', state.gates[i] === next));
     text(gateTitle, next ? `${next.title} · ${distance} m` : 'CORE AWAKE · RIDE THROUGH');
-    let hint = '';
-    if (state.evaluating) hint = `SCAN · ${next?.method ?? 'eval'}() ON X LAYER`;
-    else if (!next) hint = 'Verifiable run card at the finish';
-    else if (state.rpcCut) hint = 'Reconnect RPC above · gates fail closed';
-    else if (next.index === 5) hint = 'Any phase · ride through with your bus bits';
-    else if (next.relayBypass) hint = next.method === 'step' ? 'GROUND (2) · live XOR bypass / CLOCK (3) · keep stepping' : 'CLOCK (3) · live XOR bypass / 1–2 · keep testing chip';
-    else if (next.index === 3 && next.method === 'step') hint = `${state.isTouch ? 'TAP' : 'PRESS 3 ·'} CLOCK || · any lane · advance latches`;
-    else if (next.index === 3 && !hasFeaturedTruthTable(state.processor) && !usesRelayXor(state.processor)) hint = 'Try GROUND (2), SIGNAL (1) or CLOCK (3) · any lane';
-    else if (next.index === 4) hint = `${state.isTouch ? 'TAP' : 'PRESS 1 OR 3 ·'} SIGNAL or CLOCK · right lane for bonus`;
-    else {
-      const lane = next.lanes.find(l => l.isCorrect)!;
-      hint = `${state.phase === lane.phase ? 'READY' : state.isTouch ? 'TAP GROUND' : 'PRESS 2 · GROUND 0'} · ${lane.offset < 0 ? 'left' : 'right'} lane for bonus`;
+    /* Which phase passes the next gate? Mirrors game.ts attemptGate / courseGateCall rules. */
+    let needed: PlayerPhase | null = null, anyLane = false;
+    let lane: GateSpec['lanes'][number] | undefined;
+    if (next && next.index !== 5) {
+      if (next.relayBypass) { needed = next.method === 'step' ? 'GROUND' : 'CLOCK'; anyLane = true; }
+      else if (next.index === 3 && next.method === 'step') { needed = 'CLOCK'; anyLane = true; }
+      else if (next.index === 3 && !hasFeaturedTruthTable(state.processor) && !usesRelayXor(state.processor)) anyLane = true;
+      else { lane = next.lanes.find(l => l.isCorrect); needed = next.index === 4 ? 'SIGNAL' : lane?.phase ?? null; }
     }
+    const matched = !needed || state.phase === needed || (next?.index === 4 && state.phase === 'CLOCK');
+    const match: GuideMatch = state.evaluating ? 'scan' : !next ? 'ready' : matched ? 'ready' : 'switch';
+    guide.dataset.match = match;
+    root.dataset.match = match;
+    for (const el of phases) el.dataset.needed = String(Boolean(!matched && needed === el.dataset.phase));
+    const verb = state.isTouch ? 'TAP' : 'PRESS';
+    const laneHint = !next ? '' : next.relayBypass ? 'LIVE XOR BYPASS · ANY LANE' : anyLane ? (next.method === 'step' ? 'ANY LANE · ADVANCE LATCHES' : 'ANY LANE · PROBE THE CHIP')
+      : lane ? (lane.offset < 0 ? '◀ LEFT LANE FOR ×2 BONUS' : 'RIGHT LANE FOR ×2 BONUS ▶') : '';
+    let action: string, hint: string;
+    if (state.evaluating) { action = `SCANNING · ${next?.method ?? 'eval'}() ON X LAYER`; hint = '2 RPC OPERATORS VERIFYING'; }
+    else if (!next) { action = '✓ FINISH LINE AHEAD'; hint = 'Verifiable run card at the finish'; }
+    else if (state.rpcCut) { action = 'RPC CUT · GATES FAIL CLOSED'; hint = 'Reconnect RPC ▲ top right'; }
+    else if (next.index === 5) { action = '✓ ANY PHASE · RIDE THROUGH'; hint = 'Your bus bits wake the core'; }
+    else if (!needed) { action = `${verb} <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> · TRY ANY PHASE`; hint = laneHint; }
+    else if (!matched) {
+      action = `${verb} <kbd>${PHASES[needed].key}</kbd> · ${needed} ${PHASES[needed].bit}`;
+      hint = next.index === 4 ? `OR <kbd>3</kbd> CLOCK || · ${laneHint}` : laneHint;
+    } else {
+      action = `✓ ${state.phase} ${PHASES[state.phase].bit} READY`;
+      hint = laneHint.replace(' FOR ×2 BONUS', ' ×2');
+    }
+    if (action + hint !== shownAction) { shownAction = action + hint; gateAction.innerHTML = action; gateHint.innerHTML = hint; }
     guide.classList.toggle('near', distance < 32);
     guide.classList.toggle('far', distance > 70 && !state.evaluating);
-    text(gateHint, hint);
     banner.hidden = !state.feedbackBanner;
     if (state.feedbackBanner) {
       banner.dataset.tone = state.feedbackBanner.tone;
-      text(banner, state.feedbackBanner.text);
-    }
+      if (state.feedbackBanner.text !== shownBanner) {
+        shownBanner = state.feedbackBanner.text;
+        text(banner, shownBanner);
+        banner.classList.remove('pop'); void banner.offsetWidth; banner.classList.add('pop');
+      }
+    } else shownBanner = '';
     text(jump, state.phase === 'GROUND' && state.airborne ? 'SLAM' : 'JUMP');
   } };
 }

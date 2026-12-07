@@ -644,12 +644,12 @@ export function sandTex(): THREE.CanvasTexture {
 
 /* ───────────────────────── ETCH v2 · Phase 2 PBR surface kit ───────────────────────── */
 
-/** Warm sunlit travertine paving: soft banded veins, pores and cut slab joints. Tileable, 1 tile ≈ 9 m. */
+/** Warm sunlit travertine paving inlaid with etched copper TapeOut PCB bus lines & vias. Tileable, 1 tile ≈ 9 m. */
 export function travertineTex(): THREE.CanvasTexture {
   const W = 512;
   const [c, ctx] = cnv(W, W);
   const r = rng(77);
-  ctx.fillStyle = '#e8d6b6';
+  ctx.fillStyle = '#ead8b8';
   ctx.fillRect(0, 0, W, W);
   for (let i = 0; i < 70; i++) wrapBlob(ctx, W, W, r() * W, r() * W, 24 + r() * 120, r() < 0.5 ? `rgba(196,160,112,${0.05 + r() * 0.07})` : `rgba(255,246,226,${0.06 + r() * 0.09})`);
   // banded sedimentary veins running along the deck
@@ -658,6 +658,28 @@ export function travertineTex(): THREE.CanvasTexture {
     ctx.fillStyle = r() < 0.6 ? `rgba(170,128,82,${0.06 + r() * 0.1})` : `rgba(255,250,236,${0.12 + r() * 0.14})`;
     for (let y = 0; y < W; y += 4) ctx.fillRect(x + Math.sin(y * 0.02 + i) * 5, y, wv, 4);
   }
+  // etched silicon-copper PCB traces & micro-vias running cleanly along stone channels
+  ctx.strokeStyle = 'rgba(184,116,58,0.42)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const laneX of [W * 0.16, W * 0.84]) {
+    ctx.beginPath();
+    ctx.moveTo(laneX, 0);
+    ctx.lineTo(laneX, W * 0.34);
+    ctx.lineTo(laneX + (laneX < W / 2 ? 22 : -22), W * 0.44);
+    ctx.lineTo(laneX + (laneX < W / 2 ? 22 : -22), W * 0.72);
+    ctx.lineTo(laneX, W * 0.82);
+    ctx.lineTo(laneX, W);
+    ctx.stroke();
+    for (const vy of [W * 0.25, W * 0.58, W * 0.92]) {
+      const vx = vy > W * 0.4 && vy < W * 0.75 ? laneX + (laneX < W / 2 ? 22 : -22) : laneX;
+      ctx.fillStyle = '#c88b3a';
+      ctx.beginPath(); ctx.arc(vx, vy, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff0cc';
+      ctx.beginPath(); ctx.arc(vx, vy, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
   // travertine pores
   for (let i = 0; i < 520; i++) {
     const x = r() * W, y = r() * W, l = 2 + r() * 9;
@@ -665,10 +687,10 @@ export function travertineTex(): THREE.CanvasTexture {
     ctx.fillRect(x, y, 1.3, l);
   }
   // slab joints (3 slabs across, 2 along)
-  ctx.fillStyle = 'rgba(120,88,58,0.55)';
+  ctx.fillStyle = 'rgba(110,78,48,0.58)';
   for (const p of [0, W / 3, (2 * W) / 3]) ctx.fillRect(p, 0, 2, W);
   for (const p of [0, W / 2]) ctx.fillRect(0, p, W, 2);
-  ctx.fillStyle = 'rgba(255,248,232,0.6)';
+  ctx.fillStyle = 'rgba(255,248,232,0.62)';
   for (const p of [0, W / 3, (2 * W) / 3]) ctx.fillRect(p + 2, 0, 1, W);
   for (const p of [0, W / 2]) ctx.fillRect(0, p + 2, W, 1);
   grain(ctx, W, W, 12, 78);
@@ -784,28 +806,30 @@ export function waferTex(): THREE.CanvasTexture {
 }
 
 /**
- * Crisp hardware billboard: obsidian plate, brushed-gold keylines, accent rail and two text rows.
+ * Crisp graphic hardware billboard: obsidian plate, brushed-gold + ink keylines, bold accent bar and shadowed lettering.
  * Returned texture is unique; callers own disposal.
  */
 export function labelTex(title: string, sub: string, accent: string, opts: { w?: number; h?: number; align?: 'center' | 'left'; titleColor?: string } = {}): THREE.CanvasTexture {
   const W = opts.w ?? 1024, H = opts.h ?? 160;
   const [c, ctx] = cnv(W, H);
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#1a2129'); g.addColorStop(1, '#0d1116');
+  g.addColorStop(0, '#18202a'); g.addColorStop(1, '#0b0f15');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = '#d9b85e'; ctx.lineWidth = 4; ctx.strokeRect(6, 6, W - 12, H - 12);
-  ctx.strokeStyle = 'rgba(217,184,94,0.35)'; ctx.lineWidth = 2; ctx.strokeRect(14, 14, W - 28, H - 28);
-  ctx.fillStyle = accent; ctx.fillRect(14, 14, W - 28, 7);
+  ctx.strokeStyle = '#07090d'; ctx.lineWidth = 10; ctx.strokeRect(3, 3, W - 6, H - 6);
+  ctx.strokeStyle = '#d9b85e'; ctx.lineWidth = 4; ctx.strokeRect(8, 8, W - 16, H - 16);
+  ctx.fillStyle = accent; ctx.fillRect(14, 14, W - 28, Math.max(9, Math.round(H * 0.065)));
   const cx = opts.align === 'left' ? 44 : W / 2;
   ctx.textAlign = opts.align === 'left' ? 'left' : 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = opts.titleColor ?? '#f7f6f2';
-  ctx.font = `700 ${Math.round(H * 0.34)}px "Space Grotesk", sans-serif`;
-  ctx.fillText(title, cx, H * (sub ? 0.43 : 0.55), W - 80);
+  ctx.font = `700 ${Math.round(H * 0.36)}px "Space Grotesk", sans-serif`;
+  ctx.fillStyle = '#05070a';
+  ctx.fillText(title, cx, H * (sub ? 0.44 : 0.56) + 3, W - 64);
+  ctx.fillStyle = opts.titleColor ?? '#fbf8ef';
+  ctx.fillText(title, cx, H * (sub ? 0.44 : 0.56), W - 64);
   if (sub) {
     ctx.fillStyle = accent;
-    ctx.font = `700 ${Math.round(H * 0.19)}px "JetBrains Mono", monospace`;
-    ctx.fillText(sub, cx, H * 0.76, W - 80);
+    ctx.font = `700 ${Math.round(H * 0.21)}px "JetBrains Mono", monospace`;
+    ctx.fillText(sub, cx, H * 0.77, W - 64);
   }
   const t = toTex(c, { repeat: false });
   t.anisotropy = 8;

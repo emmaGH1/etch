@@ -175,7 +175,7 @@ export class Game {
     if (this.state.screen !== 'title' || this.state.loadingProcessor || this.portraitGate) return;
     unlockAudio();
     this.resetRun();
-    this.banner(this.state.isTouch ? 'CARVE WITH THE STICK · JUMP TO COLLECT' : 'A / D CARVE · W BOOST · SPACE JUMP', 'lime', 3200);
+    this.banner(this.state.isTouch ? 'GATE 1 AHEAD · TAP GROUND (2) TO FLIP 0 → 1' : 'GATE 1 AHEAD · PRESS 2 (GROUND 0) TO FLIP 0 → 1 · A/D CARVE', 'lime', 4400);
   };
   resetRun = () => {
     this.processorJob++;
@@ -537,7 +537,7 @@ export class Game {
         this.shake(gate.index === 5 ? 0.64 : 0.48);
         this.boost('gate', gate.index, 0.55);
         this.banner(gate.index === 5 ? `CORE AWAKE · ${proof.outputHex} · ${proof.consensus}` :
-          `${proof.outputHex} · ${bypass ? 'XOR BYPASS · ' : ''}VERIFIED ${proof.consensus}${proof.multiplier > 1 ? ' · ×3 SCORE' : styleBonus ? ' · ×2 LINE BONUS' : ''}`, 'lime');
+          `${proof.inputHex} → ${proof.outputHex} FLIPPED! · ${bypass ? 'XOR BYPASS · ' : ''}${proof.consensus}${proof.multiplier > 1 ? ' · ×3 SCORE' : styleBonus ? ' · PERFECT LINE ×2' : ''}`, 'lime');
         playSound('unlock');
       } else {
         const end = gate.s - 7;
