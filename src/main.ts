@@ -13,6 +13,7 @@ import { makeSky, makeCloud, makeSea, makeHills, SUN_DIR, HAZE } from './env';
 import { buildLandmarks } from './landmarks';
 import { buildHero } from './hero';
 import { Game, type GameQA } from './game';
+import { VfxSystem } from './vfx';
 
 declare global {
   interface Window {
@@ -21,7 +22,26 @@ declare global {
   }
 }
 
+/** Favicon drawn locally (no data-URI SVG namespace strings, no fetched asset). */
+function installFavicon() {
+  const c = document.createElement('canvas');
+  c.width = 40; c.height = 32;
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#121212';
+  ctx.beginPath(); ctx.roundRect(0, 0, 40, 32, 4); ctx.fill();
+  ctx.fillStyle = '#B9FF39';
+  for (const [x, y] of [[4, 4], [19.2, 4], [11.6, 12.2], [4, 20.4], [19.2, 20.4]]) ctx.fillRect(x, y, 7.6, 7.6);
+  for (const y of [4, 20.4]) { ctx.fillRect(28.3, y, 3, 7.6); ctx.globalAlpha = 0.7; ctx.fillRect(32.3, y, 1.3, 7.6); ctx.globalAlpha = 1; }
+  const link = document.createElement('link');
+  link.rel = 'icon';
+  link.type = 'image/png';
+  link.href = c.toDataURL('image/png');
+  document.head.append(link);
+}
+
 async function boot() {
+  installFavicon();
   await Promise.all([
     document.fonts.load('700 30px "Space Grotesk"'),
     document.fonts.load('500 16px "Space Grotesk"'),
@@ -84,7 +104,9 @@ async function boot() {
   const anim = buildLandmarks(world);
   const hero = buildHero();
   scene.add(hero.group);
-  const game = new Game(camera, hero, anim, canvas);
+  const vfx = new VfxSystem();
+  scene.add(vfx.group);
+  const game = new Game(camera, hero, anim, canvas, vfx);
   window.__GAME_QA__ = game.qa;
   const hud = renderHUD(document.getElementById('hud')!, game);
   const shadowSize = game.hudState.isTouch ? 1536 : 2048;
@@ -125,6 +147,7 @@ async function boot() {
     timer.update(now);
     const dt = Math.min(timer.getDelta(), 0.1), t = 2.1 + timer.getElapsed();
     game.update(dt, t);
+    vfx.update(dt);
     const p = game.position;
     focus.copy(SUN_DIR).multiplyScalar(p.dot(SUN_DIR));
     focus.addScaledVector(shadowRight, snap(p.dot(shadowRight)));

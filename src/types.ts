@@ -50,4 +50,6 @@ export interface GameHudState {
   muted: boolean;
   portraitFallback: boolean;
   isTouch: boolean;
+  /** Rider is off the ground (drives the touch ACT → SLAM label). */
+  airborne: boolean;
 }

@@ -2,6 +2,7 @@ import { MathUtils, PerspectiveCamera, Vector3 } from 'three';
 import { isMuted, playMorph, playSound, setMuted as muteAudio, unlockAudio, updateHoverHum } from './audio';
 import type { Hero, HeroPose } from './hero';
 import type { Animated } from './landmarks';
+import type { VfxSystem } from './vfx';
 import type { CircuitEvalRecord, CircuitKey, GameHudState, PlayerState } from './types';
 import { circuitInput, CIRCUIT_KEYS, CIRCUITS, evalCircuit, fetchBlockNumber, getRpcCut, getRpcUrl, setRpcCut as cutRpc, XLayerRpcOfflineError } from './xlayer/tapeout';
 import { atYardCoping, GATE, GATE_ACROSS, GATE_DIR, resolveWorldCollisions, sampleWorldHeight, START, TERMINALS } from './world';
@@ -32,7 +33,14 @@ const angleDelta = (a: number, b: number) => Math.atan2(Math.sin(b - a), Math.co
 const directionYaw = (x: number, z: number) => Math.atan2(-x, -z);
 const gateYaw = directionYaw(GATE_DIR.x, GATE_DIR.z);
 const nearXZ = (a: Vector3, b: Vector3) => (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
-const isTouchDevice = () => window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+const touchParam = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('touch') : null;
+/** `?touch=1` forces the thumb UI (QA on desktop); `?touch=0` forces it off. */
+const isTouchDevice = () => touchParam === '1' || (touchParam !== '0' && (window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0));
+const LIME = '#b9ff39', GOLD = '#d9b85e', INK = '#121212', CREAM = '#f7f6f2';
+/** Hit-stop lengths (seconds of frozen rider physics; VFX and camera keep breathing). */
+const HIT_STOP = { unlock: 0.055, slam: 0.03 } as const;
+const MAX_SHAKE_OFFSET = 0.32;
+const MAX_SHAKE_ROLL = 0.04;
 
 export class Game {
   readonly position = new Vector3();
@@ -55,7 +63,7 @@ export class Game {
   private leanAngle = 0;
   private squashY = 1;
   private orbitYaw = 0;
-  private orbitPitch = 0.38;
+  private orbitPitch = 0.25;
   private orbitHold = 0;
   private orbitPointer: number | null = null;
   private lastPointerX = 0;
@@ -69,9 +77,16 @@ export class Game {
   private portraitAllowed = false;
   private portraitGate = false;
   private ready = false;
+  private hitStop = 0;
+  private trauma = 0;
+  private shakeTime = 0;
+  private sprayAccum = 0;
+  private readonly shakeOffset = new Vector3();
+  private readonly fxPos = new Vector3();
+  private readonly fxVel = new Vector3();
   private readonly pose: HeroPose = { speed: 0, leanAngle: 0, squashY: 1, state: 'HIGH', grounded: true, boosting: false };
 
-  constructor(private readonly camera: PerspectiveCamera, private readonly hero: Hero, private readonly world: Animated, private readonly canvas: HTMLCanvasElement) {
+  constructor(private readonly camera: PerspectiveCamera, private readonly hero: Hero, private readonly world: Animated, private readonly canvas: HTMLCanvasElement, private readonly vfx?: VfxSystem) {
     this.state = this.newState();
     this.resize();
     this.resetRider();
@@ -96,7 +111,7 @@ export class Game {
       circuits: CIRCUIT_KEYS.map(key => ({ ...CIRCUITS[key], unlocked: false })), litCount: 0, coreAwakened: false,
       nearbyZone: null, nearbyHint: '', relayCharged: false, yardTermALatched: false,
       blockNumber: null, rpcUrl: getRpcUrl(), rpcCut: getRpcCut(), evaluating: false, lastEval: null,
-      receipt: [], elapsedSec: 0, muted: isMuted(), portraitFallback: false, isTouch: isTouchDevice(),
+      receipt: [], elapsedSec: 0, muted: isMuted(), portraitFallback: false, isTouch: isTouchDevice(), airborne: false,
     };
   }
 
@@ -125,7 +140,8 @@ export class Game {
   resize = () => {
     const portrait = window.innerHeight > window.innerWidth;
     this.state.isTouch = isTouchDevice();
-    this.portraitGate = portrait && this.state.isTouch && !this.portraitAllowed;
+    // Only narrow portrait screens are gated; desktop windows and phone landscape never are.
+    this.portraitGate = portrait && (this.state.isTouch || window.innerWidth <= 640) && !this.portraitAllowed;
     this.state.portraitFallback = portrait && this.portraitAllowed;
     if (this.portraitGate) this.clearInput();
   };
@@ -172,6 +188,25 @@ export class Game {
     if (this.state.yardTermALatched) return;
     this.setYardTermA(true);
     playMorph('CLOCK');
+    const at = TERMINALS.yardA;
+    this.vfx?.spawnRing(at, LIME, 2.8, 0.5);
+    this.vfx?.spawnBurst(at, LIME, 12);
+    this.addTrauma(0.22);
+  }
+
+  /** Camera trauma (0..1); shake is trauma² so small knocks stay gentle. */
+  addTrauma(amount: number) { this.trauma = Math.min(1, this.trauma + amount); }
+  private freeze(seconds: number) { this.hitStop = Math.max(this.hitStop, seconds); }
+  private unlockFx(zone: CircuitKey) {
+    const at = TERMINALS[zone];
+    const core = zone === 5;
+    this.vfx?.spawnRing(at, LIME, core ? 13 : 5.5, core ? 1.15 : 0.7);
+    this.vfx?.spawnRing(at, GOLD, core ? 8 : 3.4, core ? 0.9 : 0.55);
+    this.vfx?.spawnRing(at, INK, core ? 4.5 : 2.2, 0.42);
+    this.vfx?.spawnBurst(at, LIME, core ? 34 : 20);
+    this.vfx?.spawnBurst(at, GOLD, core ? 24 : 10);
+    this.freeze(HIT_STOP.unlock);
+    this.addTrauma(core ? 0.9 : 0.6);
   }
 
   triggerJump = () => {
@@ -233,6 +268,7 @@ export class Game {
       this.state.rpcUrl = record.rpcUrl;
       if (record.unlocked && !circuit.unlocked) {
         circuit.unlocked = true;
+        this.unlockFx(zone);
         if (zone === 5) {
           this.state.elapsedSec = (performance.now() - this.runStart) / 1000;
           this.state.coreAwakened = true;
@@ -244,7 +280,10 @@ export class Game {
           playSound('unlock');
         }
         this.updateNearby();
-      } else if (!record.unlocked) playSound('fail');
+      } else if (!record.unlocked) {
+        playSound('fail');
+        this.vfx?.spawnRing(TERMINALS[zone], GOLD, 2.4, 0.45);
+      }
       return record;
     }).catch(recordError).finally(() => {
       if (this.pending?.work === work) {
@@ -314,7 +353,7 @@ export class Game {
   }
 
   resetRider = () => { this.place(START, 0); };
-  private resetRun = () => {
+  resetRun = () => {
     this.runEpoch++;
     this.pending = null;
     const old = this.state;
@@ -325,6 +364,7 @@ export class Game {
     for (const index of [0, 1, 2, 3] as const) this.world.setBusLit(index, false);
     this.world.setCoreAwakened(false);
     this.world.setTerminalLit('yardA', false);
+    this.hitStop = this.trauma = 0;
     this.resetRider();
   };
   private teleportToZone = (zone: TeleportTarget) => {
@@ -347,7 +387,7 @@ export class Game {
     this.gateCooldown = this.boostTime = this.jumpBuffered = this.coyote = this.accelTime = 0;
     this.facing = this.orbitYaw = yaw;
     this.orbitHold = 0;
-    this.orbitPitch = 0.38;
+    this.orbitPitch = 0.25;
     this.leanAngle = 0;
     this.squashY = 1;
     this.clearInput();
@@ -386,6 +426,10 @@ export class Game {
     this.world.flashGate();
     this.setRelayCharged(true);
     playSound('relay');
+    this.vfx?.spawnRing(this.position, GOLD, 4.6, 0.6);
+    this.vfx?.spawnRing(this.position, LIME, 3.0, 0.45);
+    this.vfx?.spawnBurst(this.position, GOLD, 16);
+    this.addTrauma(0.45);
   }
 
   private updateNearby() {
@@ -417,7 +461,10 @@ export class Game {
   }
 
   update(dt: number, time: number) {
-    if (!this.portraitGate) {
+    if (this.hitStop > 0) {
+      // Hit-stop: rider physics hold for a beat; the camera and VFX keep breathing.
+      this.hitStop = Math.max(0, this.hitStop - dt);
+    } else if (!this.portraitGate) {
       this.accelTime += Math.min(dt, 0.1);
       while (this.accelTime >= FIXED_STEP) {
         this.tick(FIXED_STEP);
@@ -426,6 +473,8 @@ export class Game {
     }
     if (!this.state.coreAwakened) this.state.elapsedSec = (performance.now() - this.runStart) / 1000;
     const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    this.state.airborne = !this.grounded;
+    this.emitSpray(Math.min(dt, 0.05), speed);
     this.hero.group.position.copy(this.position);
     this.hero.group.rotation.y = this.facing;
     Object.assign(this.pose, { speed, leanAngle: this.leanAngle, squashY: this.squashY, state: this.state.playerState, grounded: this.grounded, boosting: this.boostTime > 0 });
@@ -434,6 +483,21 @@ export class Game {
     this.updateCamera(Math.min(dt, 0.05), false, speed);
   }
 
+  /** Lagoon skim: turquoise/foam droplets peel off both disc edges. */
+  private emitSpray(dt: number, speed: number) {
+    if (!this.vfx || !this.grounded || this.groundY > 0.35 || speed <= 2.5 || this.hitStop > 0) { this.sprayAccum = 0; return; }
+    this.sprayAccum += dt * (18 + speed * 3.2);
+    const inv = 1 / speed, fx = this.velocity.x * inv, fz = this.velocity.z * inv;
+    while (this.sprayAccum >= 1) {
+      this.sprayAccum -= 1;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const back = 0.35 + Math.random() * 0.5;
+      this.fxPos.set(this.position.x - fx * back - fz * side * 0.72, this.groundY + 0.08, this.position.z - fz * back + fx * side * 0.72);
+      const kick = 0.9 + Math.random() * 1.4, out = 0.8 + Math.random() * 1.6;
+      this.fxVel.set(-fx * speed * 0.18 * kick - fz * side * out, 1.6 + Math.random() * 2.6 + speed * 0.06, -fz * speed * 0.18 * kick + fx * side * out);
+      this.vfx.spawnSpray(this.fxPos, this.fxVel);
+    }
+  }
   private tick(dt: number) {
     const { position: pos, velocity: vel } = this;
     const mode = this.state.playerState, cfg = HANDLING[mode];
@@ -473,7 +537,7 @@ export class Game {
     this.squashY = MathUtils.damp(this.squashY, 1, this.slamming ? 4 : 9, dt);
     if (this.orbitPointer === null && this.orbitHold <= 0 && speed > 2.4 && Math.abs(x) < 0.33 && y > -0.1) {
       this.orbitYaw += angleDelta(this.orbitYaw, this.facing) * (1 - Math.exp(-dt * 1.65));
-      this.orbitPitch = MathUtils.damp(this.orbitPitch, 0.38, 0.92, dt);
+      this.orbitPitch = MathUtils.damp(this.orbitPitch, 0.25, 0.92, dt);
     }
 
     let jumped = false;
@@ -485,6 +549,7 @@ export class Game {
       this.squashY = 1.17;
       jumped = true;
       playSound('jump');
+      this.vfx?.spawnRing(pos, CREAM, 1.5, 0.32);
     }
     this.jumpBuffered = Math.max(0, this.jumpBuffered - dt);
     const oldY = pos.y;
@@ -511,6 +576,12 @@ export class Game {
         this.squashY = slammed ? 0.67 : Math.max(0.83, 1 - impact * 0.012);
         if (slammed) {
           playSound('slam');
+          this.vfx?.spawnRing(pos, INK, 3.6, 0.5);
+          this.vfx?.spawnRing(pos, LIME, 2.6, 0.38);
+          this.vfx?.spawnBurst(pos, LIME, 14);
+          this.vfx?.spawnBurst(pos, INK, 6);
+          this.freeze(HIT_STOP.slam);
+          this.addTrauma(0.55);
           const terminal = this.findTerminal();
           if (terminal === 'yardA') this.latchYardA();
           else if (terminal) void this.triggerZoneCircuit(terminal).catch(() => {});
@@ -524,13 +595,16 @@ export class Game {
 
   private updateCamera(dt: number, instant: boolean, speed: number) {
     const pos = this.position;
+    // Remove last frame's shake so the spring integrates the clean camera path.
+    this.camera.position.sub(this.shakeOffset);
+    this.shakeOffset.set(0, 0, 0);
     const distance = 8.2 + Math.min(speed / 22, 1) * 1.45;
     const reach = Math.cos(this.orbitPitch) * distance;
     this.cameraTarget.set(pos.x + Math.sin(this.orbitYaw) * reach, pos.y + 1.28 + Math.sin(this.orbitPitch) * distance, pos.z + Math.cos(this.orbitYaw) * reach);
     const floor = sampleWorldHeight(this.cameraTarget.x, this.cameraTarget.z, pos.y + 3.8);
     this.cameraTarget.y = Math.max(this.cameraTarget.y, floor + 1.15);
     const lookX = pos.x - Math.sin(this.orbitYaw) * 2.9, lookZ = pos.z - Math.cos(this.orbitYaw) * 2.9;
-    const lookY = pos.y + 1.34;
+    const lookY = pos.y + 1.98;
     if (instant) {
       this.camera.position.copy(this.cameraTarget);
       this.cameraVelocity.set(0, 0, 0);
@@ -547,6 +621,19 @@ export class Game {
       this.look.set(MathUtils.damp(this.look.x, lookX, 13, dt), MathUtils.damp(this.look.y, lookY, 10, dt), MathUtils.damp(this.look.z, lookZ, 13, dt));
     }
     this.camera.lookAt(this.look);
+    if (instant) this.trauma = 0;
+    if (this.trauma > 0) {
+      this.shakeTime += dt;
+      const shake = this.trauma * this.trauma, k = this.shakeTime;
+      // Layered incommensurate sines stand in for smooth noise: no per-frame allocation.
+      const n1 = Math.sin(k * 39.1) * 0.6 + Math.sin(k * 23.7 + 1.3) * 0.4;
+      const n2 = Math.sin(k * 33.3 + 2.1) * 0.6 + Math.sin(k * 19.9 + 0.4) * 0.4;
+      const n3 = Math.sin(k * 29.7 + 4.2) * 0.6 + Math.sin(k * 17.1 + 2.6) * 0.4;
+      this.shakeOffset.set(n1, n2 * 0.7, n3).multiplyScalar(MAX_SHAKE_OFFSET * shake);
+      this.camera.position.add(this.shakeOffset);
+      this.camera.rotateZ(MAX_SHAKE_ROLL * shake * n2);
+      this.trauma = Math.max(0, this.trauma - dt * 1.7);
+    }
     const targetFov = (this.boostTime > 0 ? 52 : 44) + (this.state.portraitFallback ? 14 : 0);
     const fov = instant ? targetFov : MathUtils.damp(this.camera.fov, targetFov, 6.5, dt);
     if (Math.abs(this.camera.fov - fov) > 0.01) {
