@@ -23,7 +23,7 @@ const isStage = (index: number) => Number.isInteger(index) && index >= 1 && inde
 type Position = [number, number, number];
 
 type LocalWorldEvent =
-  { type: 'reset' | 'jump' | 'slam' | 'land' | 'relay' | 'core' | 'recover' | 'blocked-unpuddle' | 'stage-clear' }
+  { type: 'reset' | 'jump' | 'doubleJump' | 'mantle' | 'slam' | 'land' | 'relay' | 'core' | 'recover' | 'blocked-unpuddle' | 'stage-clear' }
   | { type: 'form'; form: PlayerForm; phase: PlayerPhase }
   | { type: 'splash'; hazard: LevelDef['hazardType'] }
   | { type: 'break' | 'lever' | 'spring'; id: string }
@@ -62,6 +62,9 @@ export interface HudControls {
   setPhase(phase: PlayerPhase): void;
   triggerJump(): void;
   adjustCamera(dYaw: number): void;
+  adjustCameraPitch?(dPitch: number): void;
+  adjustCameraZoom?(dDist: number): void;
+  resetCameraBehind?(): void;
   setRpcCut(cut: boolean): void;
   setMuted(muted: boolean): void;
   allowPortrait(): void;
@@ -157,6 +160,8 @@ export class Game implements HudControls {
   get showPortraitGate() { return this.portraitGate; }
   get level(): LevelDef { return this.currentLevel; }
   get worldState(): Readonly<WorldDynamicState> { return this.dynamic; }
+  get cameraPitch() { return this.sim.camPitch; }
+  get cameraDist() { return this.sim.camDist; }
   get playerState(): PlayerFrameSnapshot { return this.snapshot(); }
 
   setReady() {
@@ -345,6 +350,21 @@ export class Game implements HudControls {
     }
   };
 
+  adjustCameraPitch = (dPitch: number) => {
+    if (Number.isFinite(dPitch)) this.sim.camPitch = clamp(this.sim.camPitch + dPitch, .14, .82);
+  };
+
+  adjustCameraZoom = (dDist: number) => {
+    if (Number.isFinite(dDist)) this.sim.camDist = clamp(this.sim.camDist + dDist, 4.2, 10.8);
+  };
+
+  resetCameraBehind = () => {
+    const yaw = this.sim.yaw - Math.PI;
+    this.sim.camYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    this.sim.camPitch = .36;
+    this.sim.camDist = 6.3;
+  };
+
   private clearInput = () => {
     this.keys.clear();
     this.setMoveInput(0, 0);
@@ -369,12 +389,13 @@ export class Game implements HudControls {
         e.preventDefault(); this.resetStage(); return;
       }
       if (this.state.screen !== 'playing') return;
-      if (MOVE_KEYS.has(e.code) || e.code === 'KeyJ' || e.code === 'KeyL') { e.preventDefault(); this.keys.add(e.code); return; }
+      if (MOVE_KEYS.has(e.code) || e.code === 'KeyJ' || e.code === 'KeyL' || e.code === 'BracketLeft' || e.code === 'BracketRight') { e.preventDefault(); this.keys.add(e.code); return; }
+      if (e.code === 'KeyC' && !e.repeat) { e.preventDefault(); this.resetCameraBehind(); return; }
       const form = FORM_KEYS[e.code];
       if (e.code === 'Space' || form) e.preventDefault();
       if (e.repeat) return;
       if (e.code === 'Space') { this.spaceHeld = true; this.triggerJump(); }
-      else if (form) this.setForm(form);
+      else if (form) this.setForm(form === 'FLOW' && this.sim.form === 'FLOW' ? 'SPARK' : form);
     });
     window.addEventListener('keyup', e => {
       this.keys.delete(e.code);
@@ -429,9 +450,10 @@ export class Game implements HudControls {
   }
 
   private snapshot(): PlayerFrameSnapshot {
-    const { x, y, z, vx, vy, vz, yaw, camYaw, form, grounded, slamming, inUpdraft, squish, shadowY, shadowScale, respawnFlash } = this.sim;
+    const { x, y, z, vx, vy, vz, yaw, camYaw, form, grounded, slamming, inUpdraft, squish, shadowY, shadowScale, respawnFlash, airJumpsLeft, flipTimer, turnRate } = this.sim;
     return { x, y, z, vx, vy, vz, yaw, camYaw, form, phase: formToPhase(form), grounded, slamming, inUpdraft,
-      squashY: squish, shadowY, shadowScale, respawnFlash, speed: Math.hypot(vx, vz) };
+      squashY: squish, shadowY, shadowScale, respawnFlash, speed: Math.hypot(vx, vz),
+      airJumpsLeft, flipProgress: flipTimer > 0 ? 1 - flipTimer / .42 : 0, turnRate, faceCamera: this.state.screen === 'title' };
   }
 
   private emit(event: LocalWorldEvent, position?: Position) {
@@ -496,7 +518,7 @@ export class Game implements HudControls {
     state.stageElapsedSec = this.stageTimes[state.stageIndex - 1] += dt;
     this.comboTime = Math.max(0, this.comboTime - dt);
     if (!this.comboTime) state.combo = 0;
-    this.adjustCamera((Number(this.keys.has('KeyL')) - Number(this.keys.has('KeyJ'))) * dt * 1.95);
+    this.adjustCamera((Number(this.keys.has('KeyL') || this.keys.has('BracketRight')) - Number(this.keys.has('KeyJ') || this.keys.has('BracketLeft'))) * dt * 2.15);
     if (this.pending) return;
     if (this.bounce) {
       this.tickBounce(dt);

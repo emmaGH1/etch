@@ -38,8 +38,8 @@ const DOCK: Record<PlayerForm, { key: string; verb: string; phaseAttr: string }>
   CLOCK: { key: '3', verb: 'FLOAT', phaseAttr: 'data-phase="CLOCK"' },
 };
 
-/** Reads as `WASD Move · SPACE Jump/Slam · … · Drag/J/L Camera` in textContent. */
-const HELP_KEYS: readonly [string, string][] = [['WASD', 'Move'], ['SPACE', 'Jump/Slam'], ['1', 'SPARK'], ['2', 'DIE'], ['SHIFT', 'FLOW'], ['3', 'CLOCK'], ['R', 'Reset'], ['Drag/J/L', 'Camera']];
+/** Reads as `WASD Move · SPACE ×2 Air Jump / Slam · … · Drag / J L 360° Camera` in textContent. */
+const HELP_KEYS: readonly [string, string][] = [['WASD', 'Move'], ['SPACE ×2', 'Air Jump / Slam'], ['1', 'SPARK'], ['2', 'DIE'], ['SHIFT', 'FLOW'], ['3', 'CLOCK'], ['R', 'Reset'], ['Drag / J L', '360° Camera'], ['Wheel / C', 'Zoom / Center']];
 const format = new Intl.NumberFormat('en-US');
 const text = (el: HTMLElement, value: string) => { if (el.textContent !== value) el.textContent = value; };
 const two = (n: number) => String(n).padStart(2, '0');
@@ -106,7 +106,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls): (state: Rea
       <h1 id="title-header"><span class="mark">ETCH</span><span class="pill kicker">SHAPESHIFT PLATFORMER</span></h1>
       <p class="hook">Morph Spark, Die, Flow &amp; Clock across 5 live X Layer circuit islands.</p>
       <div class="form-swatches" aria-hidden="true">${FORM_ORDER.map(form => `<i style="--fc:${FORMS[form].color}">${FORMS[form].label}</i>`).join('')}</div>
-      <p class="title-keys"><kbd>WASD</kbd> Move · <kbd>SPACE</kbd> Jump/Slam · <kbd>1–3</kbd> / <kbd>SHIFT</kbd> Morph</p>
+      <p class="title-keys"><kbd>WASD</kbd> Move · <kbd>SPACE×2</kbd> Air Jump · <kbd>1–3</kbd>/<kbd>SHIFT</kbd> Morph · Drag Orbit</p>
       <button class="cta play" type="button" data-testid="play"><span>PLAY</span><i aria-hidden="true">▸</i></button>
       <details class="chip-drawer" data-chip-drawer>
         <summary class="chip-summary"><span class="chip-label">CHIP</span><b data-chip-pill></b><small data-chip-toggle>CHANGE ▾</small></summary>

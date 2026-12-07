@@ -2,16 +2,17 @@ import { boxBounds, sampleMovingPlatform } from './levels';
 import { FORMS, type BreakableDef, type LevelDef, type PlayerForm, type WorldDynamicState } from './types';
 
 export const FIXED_STEP = 1 / 120;
-const COYOTE = .13, BUFFER = .13, EPSILON = .0001;
+const COYOTE = .16, BUFFER = .16, EPSILON = .0001, DOUBLE_JUMP_VY = 11.6, FLIP_DUR = .42;
 type Point = { x: number; y: number; z: number };
 type Position = [number, number, number];
 
 /** The simulation origin is at PIP's feet. */
 export interface PlayerSim extends Point {
   vx: number; vy: number; vz: number;
-  yaw: number; camYaw: number; form: PlayerForm;
+  yaw: number; camYaw: number; camPitch: number; camDist: number; form: PlayerForm;
   grounded: boolean; groundObjId: string | null; lastMovingPos: Point | null;
-  coyote: number; jumpBuffer: number; slamming: boolean; inUpdraft: boolean;
+  coyote: number; jumpBuffer: number; airJumpsLeft: number; flipTimer: number; turnRate: number;
+  slamming: boolean; inUpdraft: boolean;
   squish: number; leverHoldTime: number; shadowY: number; shadowScale: number; respawnFlash: number;
   checkpoint: Position;
   leverHoldId?: string;
@@ -28,7 +29,7 @@ export interface PhysicsInput {
 }
 
 export type PhysicsEvent = { position: Position } & (
-  { type: 'jump' | 'slam' | 'land' | 'blocked-unpuddle' }
+  { type: 'jump' | 'doubleJump' | 'mantle' | 'slam' | 'land' | 'blocked-unpuddle' }
   | { type: 'form'; form: PlayerForm }
   | { type: 'break' | 'lever' | 'spring'; id: string }
   | { type: 'splash'; hazard: LevelDef['hazardType'] }
@@ -100,8 +101,8 @@ export function raycastShadowY(x: number, y: number, z: number, level: LevelDef,
 
 export function createPlayerSim(level: LevelDef, dyn: WorldDynamicState, form: PlayerForm = 'SPARK'): PlayerSim {
   const sim: PlayerSim = {
-    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, camYaw: 0, form,
-    grounded: false, groundObjId: null, lastMovingPos: null, coyote: 0, jumpBuffer: 0,
+    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: Math.PI, camYaw: 0, camPitch: .36, camDist: 6.3, form,
+    grounded: false, groundObjId: null, lastMovingPos: null, coyote: 0, jumpBuffer: 0, airJumpsLeft: 1, flipTimer: 0, turnRate: 0,
     slamming: false, inUpdraft: false, squish: 1, leverHoldTime: 0, shadowY: 0, shadowScale: 1,
     respawnFlash: 0, checkpoint: [...level.spawn],
   };
@@ -111,7 +112,8 @@ export function createPlayerSim(level: LevelDef, dyn: WorldDynamicState, form: P
 
 export function placePlayer(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicState, position: readonly [number, number, number]): void {
   [sim.x, sim.y, sim.z] = position;
-  sim.vx = sim.vy = sim.vz = sim.coyote = sim.jumpBuffer = sim.leverHoldTime = sim.respawnFlash = 0;
+  sim.vx = sim.vy = sim.vz = sim.coyote = sim.jumpBuffer = sim.leverHoldTime = sim.respawnFlash = sim.flipTimer = sim.turnRate = 0;
+  sim.airJumpsLeft = 1;
   sim.slamming = sim.inUpdraft = sim.spaceHeld = sim.springing = false;
   sim.leverHoldId = undefined;
   sim.squish = 1;
@@ -210,6 +212,7 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   const wasGrounded = sim.grounded;
   sim.coyote = sim.grounded ? COYOTE : Math.max(0, sim.coyote - dt);
   sim.jumpBuffer = input.jumpPressed ? BUFFER : Math.max(0, sim.jumpBuffer - dt);
+  sim.flipTimer = Math.max(0, sim.flipTimer - dt);
   sim.squish += (1 - sim.squish) * (1 - Math.exp(-13 * dt));
   sim.respawnFlash = Math.max(0, sim.respawnFlash - dt);
   const position = (): Position => [sim.x, sim.y, sim.z];
@@ -220,28 +223,59 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   if (input.jumpPressed && sim.form === 'FLOW') {
     sim.jumpBuffer = 0;
     if (canUnpuddleAt(sim.x, sim.y, sim.z, level, dyn)) {
-      sim.form = 'SPARK';
-      emit({ type: 'form', form: sim.form, position: position() });
-      jump = true;
+      const canGroundJump = sim.grounded || sim.coyote > 0;
+      if (canGroundJump) {
+        sim.form = 'SPARK';
+        emit({ type: 'form', form: sim.form, position: position() });
+        jump = true;
+      } else if (sim.airJumpsLeft > 0) {
+        sim.form = 'SPARK';
+        emit({ type: 'form', form: sim.form, position: position() });
+        sim.airJumpsLeft = 0;
+        sim.slamming = sim.springing = false;
+        setSupport(sim);
+        sim.vy = DOUBLE_JUMP_VY;
+        sim.squish = 1.24;
+        sim.flipTimer = FLIP_DUR;
+        emit({ type: 'doubleJump', position: position() });
+      }
     } else emit({ type: 'blocked-unpuddle', position: position() });
-  } else if (input.jumpPressed && sim.form === 'DIE' && !sim.grounded && sim.coyote <= 0 && !sim.slamming) {
-    sim.jumpBuffer = 0;
-    sim.slamming = true;
-    sim.springing = false;
-    sim.vy = -26;
-    sim.squish = 1.18;
-    emit({ type: 'slam', position: position() });
+  } else if (input.jumpPressed && !sim.grounded && sim.coyote <= 0) {
+    if (sim.form === 'DIE' && !sim.slamming) {
+      sim.jumpBuffer = 0;
+      sim.slamming = true;
+      sim.springing = false;
+      sim.vy = -26;
+      sim.squish = 1.18;
+      emit({ type: 'slam', position: position() });
+    } else if (sim.form === 'SPARK' && sim.airJumpsLeft > 0) {
+      sim.jumpBuffer = 0;
+      sim.airJumpsLeft = 0;
+      sim.slamming = sim.springing = false;
+      sim.vy = DOUBLE_JUMP_VY;
+      sim.squish = 1.24;
+      sim.flipTimer = FLIP_DUR;
+      emit({ type: 'doubleJump', position: position() });
+    } else if (sim.form === 'CLOCK' && sim.airJumpsLeft > 0) {
+      sim.jumpBuffer = 0;
+      sim.airJumpsLeft = 0;
+      sim.slamming = sim.springing = false;
+      sim.vy = 8.4;
+      sim.squish = 1.18;
+      emit({ type: 'doubleJump', position: position() });
+    }
   } else if (sim.jumpBuffer > 0 && sim.coyote > 0) jump = true;
   if (jump) {
     sim.jumpBuffer = sim.coyote = 0;
+    sim.airJumpsLeft = 1;
     sim.slamming = sim.springing = false;
     setSupport(sim);
     sim.vy = FORMS[sim.form].jumpVy;
     sim.squish = 1.14;
     emit({ type: 'jump', position: position() });
   }
-  // Don't cut the height of a spring or an updraft on key release.
-  if (released && sim.vy > 0 && !sim.inUpdraft && !sim.springing) sim.vy *= .52;
+  // Keep double-jump arcs punchy on fast taps; apply variable cut cleanly on standard hops.
+  if (released && !input.jumpPressed && sim.vy > 0 && !sim.inUpdraft && !sim.springing && sim.flipTimer <= FLIP_DUR - .08) sim.vy *= .52;
 
   const form = FORMS[sim.form];
   const magnitude = Math.hypot(input.x, input.y);
@@ -249,23 +283,35 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   const desiredX = form.speed * inputScale * (Math.cos(sim.camYaw) * input.x - Math.sin(sim.camYaw) * input.y);
   const desiredZ = form.speed * inputScale * (-Math.sin(sim.camYaw) * input.x - Math.cos(sim.camYaw) * input.y);
   const dvX = desiredX - sim.vx, dvZ = desiredZ - sim.vz;
-  const acceleration = wasGrounded ? (magnitude > .001 ? 34 : 46) : (magnitude > .001 ? 18 : 4.8);
+  const reversing = sim.vx * desiredX + sim.vz * desiredZ < 0;
+  const acceleration = wasGrounded ? (magnitude > .001 ? (reversing ? 68 : 48) : 52) : (magnitude > .001 ? 32 : 5.5);
   const accelerationScale = Math.min(1, acceleration * dt / (Math.hypot(dvX, dvZ) || 1));
   sim.vx += dvX * accelerationScale;
   sim.vz += dvZ * accelerationScale;
   const horizontalSpeed = Math.hypot(sim.vx, sim.vz);
-  if (horizontalSpeed > .12) {
-    const targetYaw = Math.atan2(-sim.vx, -sim.vz);
+  if (horizontalSpeed > .18) {
+    // PIP's front face sits at local +Z, so velocity facing aligns +Z with (vx, vz).
+    const targetYaw = Math.atan2(sim.vx, sim.vz);
     const delta = Math.atan2(Math.sin(targetYaw - sim.yaw), Math.cos(targetYaw - sim.yaw));
-    sim.yaw += delta * (1 - Math.exp(-16 * dt));
+    const stepYaw = delta * (1 - Math.exp(-15 * dt));
+    sim.yaw = Math.atan2(Math.sin(sim.yaw + stepYaw), Math.cos(sim.yaw + stepYaw));
+    const instRate = stepYaw / Math.max(1e-4, dt);
+    sim.turnRate += (instRate - sim.turnRate) * (1 - Math.exp(-14 * dt));
+  } else {
+    sim.turnRate *= Math.exp(-12 * dt);
   }
 
   const lift = sim.form === 'CLOCK' && level.updrafts.find(u =>
     (!u.requiresBreakableId || dyn.breakablesBroken[u.requiresBreakableId]) && (!u.requiresLeverId || dyn.leversFlipped[u.requiresLeverId]) &&
     sim.y >= u.minY - .12 && sim.y <= u.maxY + EPSILON && distanceXZ(sim.x, sim.z, u) <= u.radius);
   sim.inUpdraft = !!lift;
-  if (lift) sim.vy += (lift.liftSpeed - sim.vy) * (1 - Math.exp(-9 * dt));
-  else sim.vy = Math.max(-form.maxFall, sim.vy - form.gravity * dt);
+  if (lift) {
+    sim.airJumpsLeft = 1;
+    sim.vy += (lift.liftSpeed - sim.vy) * (1 - Math.exp(-9 * dt));
+  } else {
+    const apexHang = !sim.grounded && !sim.slamming && Math.abs(sim.vy) < 1.9 ? .62 : 1;
+    sim.vy = Math.max(-form.maxFall, sim.vy - form.gravity * apexHang * dt);
+  }
 
   const oldY = sim.y, oldX = sim.x, oldZ = sim.z;
   const nextX = oldX + sim.vx * dt, nextZ = oldZ + sim.vz * dt;
@@ -302,6 +348,20 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
       if (!blocked) stepY = b.maxY;
     }
     if (stepY > sim.y) sim.y = stepY;
+  } else if (sim.vy <= 4.8 && !sim.slamming && horizontalSpeed > 1) {
+    // Generous 0.65m auto-mantle when catching an island lip mid-air.
+    for (const b of parts) {
+      if (b.overhead || b.breakable || b.maxY <= sim.y + .04 || b.maxY - sim.y > .65) continue;
+      if (!overlapsXZ(sim.x, sim.z, form.radius, b)) continue;
+      const blocked = parts.some(c => c !== b && c.maxY > b.maxY + EPSILON && overlapsY(b.maxY, form.height, c) && overlapsXZ(sim.x, sim.z, form.radius, c));
+      if (blocked) continue;
+      sim.y = b.maxY;
+      sim.vy = Math.max(sim.vy, 2.6);
+      sim.airJumpsLeft = 1;
+      sim.squish = 1.16;
+      emit({ type: 'mantle', position: position() });
+      break;
+    }
   }
   resolveSides(sim, form.height, form.radius, parts);
   // A side wall can change the horizontal result at a ledge. Confirm the floor at the resolved position.
@@ -314,6 +374,7 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   }
   const floor = finalSweep.floor && overlapsXZ(sim.x, sim.z, form.radius, finalSweep.floor) ? finalSweep.floor : undefined;
   setSupport(sim, floor);
+  if (floor) sim.airJumpsLeft = 1;
   if (floor || finalSweep.ceiling) { sim.vy = 0; sim.springing = false; }
   if (floor) {
     const hardImpact = heavy && (sim.slamming || impactVy < -10);
@@ -352,6 +413,7 @@ export function stepPhysics(sim: PlayerSim, level: LevelDef, dyn: WorldDynamicSt
   if (spring) {
     sim.vy = spring.boostVy;
     sim.springing = true;
+    sim.airJumpsLeft = 1;
     sim.coyote = sim.jumpBuffer = 0;
     sim.squish = 1.23;
     setSupport(sim);

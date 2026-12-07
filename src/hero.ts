@@ -105,12 +105,16 @@ export function buildHero(): Hero {
   const flare = glow('#ffffec', 1.12);
   const accent = glow('#b9ff39', .95);
 
-  // Lime cream X-crest, angled arms, and expressive little high-tops.
+  // Lime cream X-crest, angled arms, backpack with glowing 1-core, and expressive high-tops.
   const crest = joint(spark, .023, .963, -.044);
   for (const sign of [-1, 1]) {
     const strip = part(crest, rbox(.081, .31, .112, .035), bright, [0, .066, 0], .017);
     strip.rotation.z = sign * .61;
   }
+  const pack = joint(spark, 0, .54, -.295);
+  part(pack, rbox(.41, .44, .18, .055), darkGreen, [0, 0, 0], .024);
+  part(pack, rbox(.31, .34, .05, .025), gold, [0, 0, -.08]);
+  part(pack, rbox(.075, .22, .045, .016), accent, [0, 0, -.102]);
   const feet: THREE.Group[] = [], nubs: THREE.Mesh[] = [];
   for (const sign of [-1, 1]) {
     const foot = joint(spark, sign * .216, .071, .095);
@@ -125,19 +129,24 @@ export function buildHero(): Hero {
   const shine = part(spark, ellipsoid(.085, .042, .016), flare, [-.175,.865,.186]);
   shine.rotation.z = .36; shine.rotation.x = -.6;
 
-  // Raised brass stamp, squared copper gull-wing pins and panel traces.
+  // Raised brass stamp, animated copper gull-wing pins, rear circuit plate, and panel traces.
   part(die, rbox(.55, .037, .53, .039), gold, [0,.92,0], .014);
   part(die, rbox(.365, .038, .355, .029), ink, [0,.943,0]);
   for (const sign of [-1, 1]) {
     const stripe = part(die, rbox(.06, .024, .281, .016), accent, [0,.962,0]);
     stripe.rotation.y = sign * Math.PI * .25;
   }
+  part(die, rbox(.48, .44, .045, .024), ink, [0, .51, -.405]);
+  part(die, rbox(.32, .28, .035, .02), copper, [0, .51, -.418]);
+  part(die, rbox(.16, .18, .035, .04), accent, [0, .51, -.428]);
+  const diePins: THREE.Group[] = [];
   for (const sign of [-1, 1]) for (const z of [-.245,.195]) {
     const pin = joint(die, sign*.348, .235, z);
     part(pin, rbox(.2,.075,.112,.019), gold, [sign*.074, .027, 0], .014);
     const knee = part(pin, rbox(.085,.191,.102,.018), copper, [sign*.169,-.049,0], .017);
     knee.rotation.z = sign*.25;
     part(pin, rbox(.165,.059,.124,.017), gold, [sign*.19,-.146,.011], .016);
+    diePins.push(pin);
   }
   for (const sign of [-1, 1]) {
     part(die, rbox(.062,.057,.04,.013), copper, [.268*sign,.344,.392]);
@@ -151,7 +160,7 @@ export function buildHero(): Hero {
   const flowPods = [-1,1].map(s => part(flow, ellipsoid(.139,.125,.113), aqua, [s*.143,.188,.251], .015));
 
   const puffs: THREE.Mesh[] = [];
-  for (const [x,y,z,size] of [[-.29,.48,.018,.23],[.29,.45,-.02,.23],[-.13,.76,-.06,.26],[.17,.79,-.065,.20],[0,.32,.008,.21],[.26,.63,-.14,.21]]) {
+  for (const [x,y,z,size] of [[-.29,.48,.018,.23],[.29,.45,-.02,.23],[-.13,.76,-.06,.26],[.17,.79,-.065,.20],[0,.32,.008,.21],[.26,.63,-.14,.21],[-.16,.56,-.24,.23],[.11,.41,-.24,.21]]) {
     puffs.push(part(clock, ellipsoid(size,size*.84,size*.83), cotton, [x,y,z], .022));
   }
   const orbit = joint(clock, 0,.68,0);
@@ -186,22 +195,21 @@ export function buildHero(): Hero {
       }
       for (let i=0;i<4;i++) weights[i] /= total || 1;
       const [wS,wD,wF,wC] = weights;
-      const move = clamp(snap.speed / 8.8, 0, 1.15);
-      // Preserve an expressive three-quarter silhouette from the chase camera.
-      const facing = snap.camYaw;
-      const offset = Math.atan2(Math.sin(snap.yaw - facing),Math.cos(snap.yaw - facing));
-      const target = facing + .28 + clamp(offset, -.7,.7) * (.24 + move*.32);
-      yaw = initial ? target : yaw + Math.atan2(Math.sin(target-yaw),Math.cos(target-yaw))*(1-Math.exp(-12*dt));
+      const move = clamp(snap.speed / 9.0, 0, 1.2);
+      // Greet the player on Title; turn freely with 3D velocity during gameplay.
+      const target = snap.faceCamera ? snap.camYaw + .18 : snap.yaw;
+      yaw = initial ? target : yaw + Math.atan2(Math.sin(target - yaw), Math.cos(target - yaw)) * (1 - Math.exp(-15 * dt));
       group.rotation.y = yaw;
-      stride += dt * (3 + 13 * move);
-      const jump = snap.grounded ? 0 : clamp(snap.vy / 21, -.055, .19);
-      const stretch = clamp(snap.squashY, .54, 1.45) + jump * (wS + .38*wC) - (snap.slamming ? .13*wD : 0);
+      stride += dt * (3 + 14.5 * move);
+      const jump = snap.grounded ? 0 : clamp(snap.vy / 21, -.06, .2);
+      const stretch = clamp(snap.squashY, .54, 1.45) + jump * (wS + .38 * wC) - (snap.slamming ? .13 * wD : 0);
       squash = initial ? stretch : damp(squash, stretch, 22, dt);
       const wide = 1 / Math.sqrt(Math.max(.55, squash));
-      pose.scale.set(lerp(wide,1,wF*.72), lerp(squash,1,wF*.67), wide);
-      pose.rotation.x = -.16*move*wS + (snap.slamming ? .11*wD : 0);
-      pose.rotation.z = Math.sin(stride)*move*(.058*wS+.023*wD) + Math.sin(time*2.8)*.075*wC;
-      pose.position.y = Math.sin(time * 3.3) * (.017*wS+.043*wC) + .055*wC;
+      pose.scale.set(lerp(wide, 1 - .08 * move, wF * .72), lerp(squash, 1, wF * .67), lerp(wide, 1 + .18 * move, wF));
+      const flipAngle = snap.flipProgress > 0 ? snap.flipProgress * Math.PI * 2 : 0;
+      pose.rotation.x = .18 * move * (wS + .5 * wD) + (snap.slamming ? .14 * wD : 0) + flipAngle;
+      pose.rotation.z = clamp(-snap.turnRate * .045, -.24, .24) + Math.sin(stride) * move * (.06 * wS + .025 * wD) + Math.sin(time * 2.8) * .075 * wC;
+      pose.position.y = Math.sin(time * 3.3) * (.017 * wS + .043 * wC) + (snap.grounded ? Math.abs(Math.sin(stride)) * .075 * move * wS : 0) + .055 * wC;
       initial = false;
 
       // Vector-interpolate the actual silhouettes (drop → silicon cube → liquid → cloud seed).
@@ -239,12 +247,15 @@ export function buildHero(): Hero {
       }
       for (let i=0;i<2;i++) {
         const pedal = Math.sin(stride + Math.PI*i) * move;
-        feet[i].position.z = .10+pedal*.18;
-        feet[i].position.y = .075+Math.max(0,-pedal)*.095 + (snap.grounded ? 0 : .06);
-        feet[i].rotation.x = pedal*.36;
-        nubs[i].rotation.x = -pedal*.91;
-        nubs[i].position.z = -.02 - pedal*.09;
+        feet[i].position.z = .10+pedal*.21;
+        feet[i].position.y = .075+Math.max(0,-pedal)*.105 + (snap.grounded ? 0 : .06);
+        feet[i].rotation.x = pedal*.45;
+        nubs[i].rotation.x = -pedal*.95;
+        nubs[i].position.z = -.02 - pedal*.10;
         flowPods[i].position.y = .177 + .033*Math.sin(time*6.1+i*.8);
+      }
+      for (let i=0;i<diePins.length;i++) {
+        diePins[i].rotation.x = Math.sin(stride + (i % 2 ? Math.PI : 0) + (i >= 2 ? Math.PI * .5 : 0)) * move * .44;
       }
       ripple.scale.set(1+.055*Math.sin(time*5.6),1,1+.048*Math.cos(time*6.2));
       ripple.rotation.y = time*.72;
@@ -259,7 +270,7 @@ export function buildHero(): Hero {
       for (let i=0;i<4;i++) { fy += faceY[i]*weights[i]; fz += faceZ[i]*weights[i]; }
       face.position.set(0,fy + Math.sin(time*6.1)*wF*.018,fz);
       face.scale.set(1 -.13*wF,1-.26*wF,1);
-      updateFace(time,weights,move,offset);
+      updateFace(time,weights,move,clamp(-snap.turnRate*.25,-.7,.7));
     },
   };
 }

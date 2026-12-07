@@ -95,6 +95,8 @@ function boot() {
         vfx.ring(p,color,.66,.27,true);vfx.burst(p,color,8,.54);break;
       }
       case 'jump': vfx.ring(p,'#fff2d4',.79,.29); break;
+      case 'doubleJump': vfx.ring(lifted(.12),'#c8ff5c',1.5,.36,true);vfx.burst(lifted(.2),'#eaff94',12,.7,true); break;
+      case 'mantle': vfx.ring(p,'#fff2d4',.85,.24); break;
       case 'land': vfx.ring(p,'#ffedcb',.79,.25);vfx.burst(p,'#f1cfaa',5,.32);break;
       case 'slam':
         vfx.ring(p,'#ffcf73',2.65,.42);vfx.ring(p,'#fff4cd',1.61,.3);vfx.burst(p,'#ffc579',13,.79,true);break;
@@ -136,13 +138,15 @@ function boot() {
       const forwardX=-Math.sin(snap.camYaw),forwardZ=-Math.cos(snap.camYaw);
       const approach = THREE.MathUtils.smoothstep(20-snap.z,3,11) * (1-THREE.MathUtils.smoothstep(snap.y,2.5,8.3));
       const outlook = (current.theme==='foundry' ? 1 : current.theme==='windmill' ? .63 : 0) * approach;
-      const reach=(portrait?6.75:6.15)+Math.min(.82,snap.speed*.075)+outlook*1.25;
+      const dist = (portrait ? game.cameraDist + .6 : game.cameraDist) + Math.min(.75, snap.speed * .065) + outlook * 1.15;
       const above=Math.max(0,snap.y-snap.shadowY);
       const eyeHeight=snap.form==='FLOW'?.43:.74;
       const slamming=snap.slamming? .18:0;
       anchor.set(snap.x,snap.y+eyeHeight,snap.z);
       const nearBar = !isTitle && current.lowBars.some(b => Math.hypot(snap.x - b.x, snap.z - b.z) < 3.6);
-      desired.set(snap.x-forwardX*reach,snap.y+2.83-slamming+(nearBar?1.25:0),snap.z-forwardZ*reach);
+      const pitch = THREE.MathUtils.clamp(game.cameraPitch + (nearBar ? .20 : 0) - slamming * .25, .14, .88);
+      const horiz = Math.cos(pitch) * dist, vert = Math.sin(pitch) * dist;
+      desired.set(snap.x - forwardX * horiz, anchor.y + vert, snap.z - forwardZ * horiz);
       desired.y=Math.max(desired.y,current.hazardY+1.05);
       const routeRise = current.theme==='core' ? .64 : .25;
 
@@ -186,8 +190,8 @@ function boot() {
       if(Math.abs(camera.fov-fov)>.04){camera.fov=fov;camera.updateProjectionMatrix();}
       resetCamera=false;
 
-      // Point PIP's portrait towards the actual camera even during the title orbit.
-      hero.update(t,dt,{...snap,y:isTitle?oy:snap.y,camYaw:Math.atan2(camera.position.x-snap.x,camera.position.z-snap.z)},current.accent);
+      // Point PIP toward the camera during Title greeting; turn freely in 3D during gameplay.
+      hero.update(t,dt,{...snap,y:isTitle?oy:snap.y,faceCamera:isTitle,camYaw:Math.atan2(camera.position.x-snap.x,camera.position.z-snap.z)},current.accent);
       if(!isTitle&&hud.screen==='playing'&&snap.grounded&&snap.speed>4.3){
         drift+=dt;
         if(drift> (snap.form==='FLOW'?.075:.14)){
@@ -216,15 +220,22 @@ function boot() {
   if(qa)window.__GAME_QA__=game.qa;
   updateHud=renderHUD(hudRoot,game);
 
-  let drag: {id:number;x:number} | undefined;
+  let drag: {id:number;x:number;y:number} | undefined;
+  canvas.addEventListener('contextmenu',e=>{if(game.hudState.screen==='playing')e.preventDefault();});
   canvas.addEventListener('pointerdown',e=>{
-    if(drag||e.button!==0||game.hudState.screen!=='playing')return;
-    drag={id:e.pointerId,x:e.clientX};canvas.setPointerCapture(e.pointerId);
+    if(drag||(e.button!==0&&e.button!==2)||game.hudState.screen!=='playing')return;
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove',e=>{
     if(drag?.id!==e.pointerId)return;
-    game.adjustCamera(-(e.clientX-drag.x)*.008);drag.x=e.clientX;
+    game.adjustCamera(-(e.clientX-drag.x)*.008);
+    game.adjustCameraPitch((e.clientY-drag.y)*.0055);
+    drag.x=e.clientX;drag.y=e.clientY;
   });
+  canvas.addEventListener('wheel',e=>{
+    if(game.hudState.screen!=='playing')return;
+    e.preventDefault();game.adjustCameraZoom(e.deltaY*.004);
+  },{passive:false});
   function cancelDrag(e: PointerEvent){if(drag?.id===e.pointerId)drag=undefined;}
   canvas.addEventListener('lostpointercapture',cancelDrag);
   canvas.addEventListener('pointerup',cancelDrag);

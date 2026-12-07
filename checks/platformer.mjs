@@ -60,9 +60,39 @@ try {
   await page.getByTestId('play').click();
   await wait(page, () => window.__GAME_QA__.getState().screen === 'playing');
 
-  // Stage 1: showcase shot + FLOW low-bar test + DIE glass & lever drawbridge
-  await page.waitForTimeout(300);
+  // Stage 1: true 360° character turning + mid-air double jump + 360° camera orbit independence
+  await page.keyboard.down('KeyW');
+  await wait(page, () => Math.abs(Math.abs(window.__GAME_QA__.getState().player.yaw) - Math.PI) < .35);
+  await page.keyboard.up('KeyW');
+  await page.keyboard.down('KeyD');
+  await wait(page, () => { const y = window.__GAME_QA__.getState().player.yaw; return y > 1.1 && y < 2.0; });
   await shot(page, 'stage-01-reef.png');
+  await page.keyboard.up('KeyD');
+  await page.keyboard.down('KeyS');
+  await wait(page, () => Math.abs(window.__GAME_QA__.getState().player.yaw) < .4);
+  await page.keyboard.up('KeyS');
+  await wait(page, () => window.__GAME_QA__.getState().speed < .1);
+
+  const preCam = await getState(page);
+  await page.keyboard.down('KeyL');
+  await wait(page, c0 => Math.abs(window.__GAME_QA__.getState().player.camYaw - c0) > .25, preCam.player.camYaw);
+  await page.keyboard.up('KeyL');
+  const postCam = await getState(page);
+  assert.ok(Math.abs(postCam.player.yaw - preCam.player.yaw) < .15, 'Orbiting camera must not spin idle character');
+  await page.keyboard.press('KeyC');
+  await wait(page, () => Math.abs(window.__GAME_QA__.getState().player.camYaw + Math.PI) < .45 || Math.abs(window.__GAME_QA__.getState().player.camYaw - Math.PI) < .45);
+
+  await page.evaluate(() => window.__GAME_QA__.teleportTo(0, .8, 20));
+  await page.keyboard.press('Space');
+  await wait(page, () => window.__GAME_QA__.getState().airborne && window.__GAME_QA__.getState().player.vy < 4);
+  await page.keyboard.press('Space');
+  await wait(page, () => {
+    const p = window.__GAME_QA__.getState().player;
+    return p.airJumpsLeft === 0 && p.vy > 7 && p.flipProgress > 0;
+  });
+
+  await page.keyboard.press('KeyR');
+  await wait(page, () => Math.abs(window.__GAME_QA__.getState().player.camYaw) < .05);
 
   await page.evaluate(() => window.__GAME_QA__.teleportTo(0, 1.35, 6.9));
   await page.keyboard.down('KeyW');

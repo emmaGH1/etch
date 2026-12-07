@@ -175,8 +175,8 @@ button.pill:not(:disabled):active, .cta:not(:disabled):active { transform: trans
 .hook { margin: 2px 0 0; font-size: 16px; font-weight: 600; line-height: 1.4; color: var(--ink); max-width: 34ch; }
 .form-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .form-swatches i { font: 700 10.5px var(--sans); font-style: normal; letter-spacing: .06em; padding: 4px 10px; border: 2px solid var(--ink); border-radius: 999px; background: var(--fc); box-shadow: 0 2px 0 var(--ink); }
-.title-keys { margin: 0; font: 600 11.5px/1.45 var(--mono); color: var(--ink-soft); }
-.title-keys kbd { padding: 1px 6px; border: 2px solid var(--ink); border-radius: 6px; background: var(--cream-2); box-shadow: 0 2px 0 var(--ink); color: var(--ink); font-size: 10.5px; }
+.title-keys { margin: 0; font: 600 10.5px/1.45 var(--mono); color: var(--ink-soft); }
+.title-keys kbd { padding: 1px 5px; border: 2px solid var(--ink); border-radius: 6px; background: var(--cream-2); box-shadow: 0 2px 0 var(--ink); color: var(--ink); font-size: 9.8px; }
 .play { width: 100%; min-height: 56px; font-size: 22px; margin-top: 4px; }
 .play i { font-style: normal; transition: transform .2s var(--pop); }
 .play:not(:disabled):hover i { transform: translateX(4px); }
@@ -286,7 +286,7 @@ button.pill:not(:disabled):active, .cta:not(:disabled):active { transform: trans
   .mark { font-size: 54px; }
   .hook { font-size: 14px; }
   .form-swatches { display: none; }
-  .title-keys { font-size: 10.5px; }
+  .title-keys { font-size: 10px; }
   .play { min-height: 46px; font-size: 18px; }
   .stage-clear { gap: 10px; }
   .stage-clear h2 { font-size: 34px; }

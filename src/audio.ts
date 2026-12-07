@@ -1,6 +1,6 @@
 import { formToPhase, type PlayerForm, type PlayerPhase } from './types';
 
-type Sound = 'jump' | 'slam' | 'land' | 'spring' | 'splash' | 'lever' | 'break' | 'relay' | 'unlock' | 'fail' | 'core' | 'stageClear'
+type Sound = 'jump' | 'doubleJump' | 'mantle' | 'slam' | 'land' | 'spring' | 'splash' | 'lever' | 'break' | 'relay' | 'unlock' | 'fail' | 'core' | 'stageClear'
   | 'boost' | 'phaseDash' | 'laserHit';
 const pentatonic = [392, 440, 494, 587, 659, 784, 880, 988];
 const MIN_GAIN = 0.0001;
@@ -104,6 +104,15 @@ export function playSound(sound: Sound) {
     case 'jump':
       breath(400, 2550, 0.25, 0.12, 'bandpass');
       tone(140, 290, 0.19, 0.055, 'sine');
+      break;
+    case 'doubleJump':
+      breath(620, 3200, .2, .11, 'bandpass');
+      tone(330, 620, .14, .09, 'triangle');
+      tone(520, 920, .13, .065, 'sine', .035);
+      break;
+    case 'mantle':
+      breath(420, 1200, .08, .06, 'bandpass');
+      tone(210, 340, .09, .07, 'triangle');
       break;
     case 'slam':
       breath(480, 74, 0.29, 0.20, 'lowpass');

@@ -40,7 +40,7 @@ export const FORMS: Record<PlayerForm, FormSpec> = {
     color: '#b9ff39',
     radius: 0.44,
     height: 1.08,
-    speed: 8.8,
+    speed: 9.4,
     jumpVy: 12.8,
     gravity: 28,
     maxFall: 26,
@@ -56,7 +56,7 @@ export const FORMS: Record<PlayerForm, FormSpec> = {
     color: '#ffcf73',
     radius: 0.46,
     height: 1.02,
-    speed: 6.4,
+    speed: 6.8,
     jumpVy: 9.2,
     gravity: 40,
     maxFall: 34,
@@ -72,7 +72,7 @@ export const FORMS: Record<PlayerForm, FormSpec> = {
     color: '#5ce1e6',
     radius: 0.42,
     height: 0.36,
-    speed: 10.6,
+    speed: 11.2,
     jumpVy: 11.4,
     gravity: 27,
     maxFall: 24,
@@ -88,7 +88,7 @@ export const FORMS: Record<PlayerForm, FormSpec> = {
     color: '#66fbd8',
     radius: 0.45,
     height: 1.06,
-    speed: 7.6,
+    speed: 8.0,
     jumpVy: 9.4,
     gravity: 11.5,
     maxFall: 3.3,
@@ -363,6 +363,10 @@ export interface PlayerFrameSnapshot {
   shadowScale: number;
   respawnFlash: number;
   speed: number;
+  airJumpsLeft: number;
+  flipProgress: number;
+  turnRate: number;
+  faceCamera?: boolean;
 }
 
 export interface GameHudState {
