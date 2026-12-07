@@ -60,6 +60,7 @@ let nextEvalAt = 0;
 let id = 0;
 let latestBlock: { number: number; tag: string; time: number } | null = null;
 let liveRpc = PRIMARY_RPC;
+let verifiedChainUrl: string | null = null;
 let blockJob: Promise<number> | null = null;
 const evalJobs = new Map<string, Promise<CircuitEvalRecord>>();
 
@@ -71,6 +72,7 @@ export function setRpcCut(cut: boolean) {
   generation++;
   inFlight?.abort();
   latestBlock = null;
+  verifiedChainUrl = null;
   blockJob = null;
   evalJobs.clear();
 }
@@ -128,15 +130,25 @@ async function request(url: string, method: string, params: unknown[], epoch: nu
     if (inFlight === abort) inFlight = undefined;
   }
 }
+async function verifyChain(url: string, epoch: number): Promise<void> {
+  if (verifiedChainUrl === url) return;
+  const cid = await request(url, 'eth_chainId', [], epoch);
+  assertOnline(epoch);
+  const parsed = /^0x[\da-f]+$/i.test(cid) ? Number(cid) : NaN;
+  if (parsed !== CHAIN_ID) throw new Error(`WRONG NETWORK · EXPECTED X LAYER #${CHAIN_ID}`);
+  verifiedChainUrl = url;
+}
 async function rpc(method: string, params: unknown[], epoch: number) {
   let url = PRIMARY_RPC;
   let value: string;
   try {
+    await verifyChain(url, epoch);
     value = await request(url, method, params, epoch);
   } catch (error) {
     assertOnline(epoch);
     if (!(error instanceof RetryableTransportError)) throw error;
     url = FALLBACK_RPC;
+    await verifyChain(url, epoch);
     value = await request(url, method, params, epoch);
   }
   liveRpc = url;

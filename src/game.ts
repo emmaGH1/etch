@@ -448,15 +448,17 @@ export class Game {
     else if (terminal) {
       const def = CIRCUITS[terminal];
       const conditions = circuitInput(terminal, this.state);
-      this.state.nearbyHint = this.state.rpcCut ? `${action} · ${def.gateName} / RPC OFFLINE`
+      const lit = this.state.circuits[terminal - 1].unlocked;
+      this.state.nearbyHint = lit ? `✓ ${def.gateName} GATE LIT · ${NEXT_HINT[terminal]}`
+        : this.state.rpcCut ? `${action} · ${def.gateName} GATE / RPC OFFLINE`
         : (terminal === 5 && conditions.blocked) ? conditions.hint!
-        : `${action} · VERIFY ${terminal === 4 ? 'AND / TERMINAL B' : def.gateName}  ${conditions.inputHex}`;
+        : `${action} · RUN ${terminal === 4 ? 'AND GATE @ TERMINAL B' : `${def.gateName} GATE`} · INPUT ${conditions.inputHex}`;
     } else if (nearXZ(GATE, this.position) < 8 ** 2) this.state.nearbyHint = this.state.relayCharged ? 'TAPERELAY CHARGED · COPPER SAILS AHEAD' : 'SWITCH TO CLOCK · GLIDE THROUGH TAPERELAY';
     else if (this.state.coreAwakened) this.state.nearbyHint = 'WAFER GLOBE AWAKE · RUN RECEIPT READY';
-    else if (this.state.litCount === 4) this.state.nearbyHint = 'FOUR LINES LIT · FOLLOW THE GOLD TO FAB X CORE';
-    else if (!this.state.circuits[0].unlocked) this.state.nearbyHint = 'GLIDE TO THE FIRST CRYSTAL · SWITCH TO LOW TO VERIFY NOT';
+    else if (this.state.litCount === 4) this.state.nearbyHint = 'FOUR LINES LIT · FOLLOW THE GOLD BUS LINES TO FAB X CORE';
+    else if (!this.state.circuits[0].unlocked) this.state.nearbyHint = this.state.isTouch ? 'RIDE TO THE GLOWING PAD · TAP LOW, THEN ACT' : 'RIDE TO THE GLOWING PAD · PRESS 2 (LOW), THEN F';
     else if (!this.state.circuits[1].unlocked) this.state.nearbyHint = 'CROSS THE COPPER CAUSEWAY TO WAFER REEF';
-    else if (!this.state.circuits[2].unlocked) this.state.nearbyHint = 'TAKE THE TAPERELAY RAMP TO COPPER SAILS';
+    else if (!this.state.circuits[2].unlocked) this.state.nearbyHint = 'LAUNCH THROUGH TAPERELAY GATE TO COPPER SAILS';
     else this.state.nearbyHint = 'TAG TERMINAL A AT X YARD, THEN RIDE TO TERMINAL B';
   }
 
@@ -645,3 +647,10 @@ export class Game {
 
 const AXES = ['x', 'y', 'z'] as const;
 const INTERACTION_KEYS = [1, 2, 3, 4, 5, 'yardA'] as const;
+const NEXT_HINT: Record<CircuitKey, string> = {
+  1: 'CROSS THE COPPER CAUSEWAY TO WAFER REEF',
+  2: 'LAUNCH THROUGH TAPERELAY GATE TO COPPER SAILS',
+  3: 'TAG TERMINAL A AT X YARD, THEN RIDE TO TERMINAL B',
+  4: 'FOLLOW THE GOLD BUS LINES TO FAB X CORE',
+  5: 'WAFER GLOBE AWAKE · RUN RECEIPT READY',
+};

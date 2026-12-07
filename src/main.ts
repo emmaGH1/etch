@@ -107,7 +107,9 @@ async function boot() {
   const vfx = new VfxSystem();
   scene.add(vfx.group);
   const game = new Game(camera, hero, anim, canvas, vfx);
-  window.__GAME_QA__ = game.qa;
+  if (import.meta.env.DEV || navigator.webdriver || new URLSearchParams(location.search).get('qa') === '1') {
+    window.__GAME_QA__ = game.qa;
+  }
   const hud = renderHUD(document.getElementById('hud')!, game);
   const shadowSize = game.hudState.isTouch ? 1536 : 2048;
   sun.shadow.mapSize.set(shadowSize, shadowSize);
