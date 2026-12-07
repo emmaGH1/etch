@@ -17,6 +17,7 @@ declare global {
   interface Window {
     __READY?: boolean;
     __GAME_QA__?: GameQA;
+    __STEP_FRAME__?: (dt?: number) => void;
   }
 }
 
@@ -81,6 +82,8 @@ function boot() {
   const targetCol=new THREE.Color();
   const qa=import.meta.env.DEV||navigator.webdriver||parameters.get('qa')==='1';
   const side=qa&&parameters.get('cam')==='side';
+  const manual=qa&&parameters.get('manual')==='1';
+  let simElapsed=0;
 
   function spectacle(e: WorldEvent) {
     const p=e.position, accent=level?.accent??PHASES.SIGNAL.color;
@@ -217,7 +220,10 @@ function boot() {
     },
   };
   const game=new Game(hooks);
-  if(qa)window.__GAME_QA__=game.qa;
+  if(qa){
+    window.__GAME_QA__=game.qa;
+    window.__STEP_FRAME__=(dt=1/24)=>{simElapsed+=dt;game.update(dt,simElapsed);renderer.render(scene,camera);};
+  }
   updateHud=renderHUD(hudRoot,game);
 
   let drag: {id:number;x:number;y:number} | undefined;
@@ -251,6 +257,7 @@ function boot() {
   resize();
   const timer=new THREE.Timer();timer.connect(document);
   renderer.setAnimationLoop(()=>{
+    if(manual&&window.__READY)return;
     timer.update();game.update(Math.min(.1,Math.max(0,timer.getDelta())),timer.getElapsed());
     renderer.render(scene,camera);
     if(!window.__READY){window.__READY=true;document.body.dataset.ready='1';game.setReady();}
