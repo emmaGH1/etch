@@ -1,6 +1,7 @@
-import type { PlayerState } from './types';
+import type { PlayerPhase } from './types';
 
-type Sound = 'jump' | 'slam' | 'relay' | 'unlock' | 'fail' | 'core';
+type Sound = 'jump' | 'slam' | 'boost' | 'unlock' | 'fail' | 'core' | 'phaseDash' | 'laserHit';
+const pentatonic = [392, 440, 494, 587, 659, 784, 880, 988];
 const MIN_GAIN = 0.0001;
 let context: AudioContext | undefined;
 let master: GainNode | undefined;
@@ -39,10 +40,10 @@ export function setMuted(value: boolean) {
 }
 export function isMuted() { return muted; }
 
-export function updateHoverHum(speed: number, state: PlayerState, active = true) {
+export function updateHoverHum(speed: number, phase: PlayerPhase, active = true) {
   if (!context || !motor || context.state !== 'running') return;
-  const now = context.currentTime, speedRatio = Math.min(1, speed / 24);
-  const base = state === 'LOW' ? 40 : state === 'HIGH' ? 60 : 78;
+  const now = context.currentTime, speedRatio = Math.min(1, speed / 44);
+  const base = phase === 'GROUND' ? 40 : phase === 'SIGNAL' ? 60 : 78;
   motor.tone.frequency.setTargetAtTime(base + speedRatio * 37, now, 0.1);
   motor.filter.frequency.setTargetAtTime(180 + speedRatio * 310, now, 0.1);
   motor.gain.gain.setTargetAtTime(active ? 0.012 + speedRatio * 0.033 : MIN_GAIN, now, 0.11);
@@ -78,10 +79,16 @@ function breath(startHz: number, endHz: number, length: number, volume: number, 
   src.stop(at + length);
 }
 
-export function playMorph(state: PlayerState) {
-  if (state === 'LOW') tone(164, 85, 0.12, 0.10, 'triangle');
-  if (state === 'HIGH') tone(460, 710, 0.11, 0.07, 'triangle');
-  if (state === 'CLOCK') {
+export function playOrb(combo: number) {
+  const f = pentatonic[Math.max(0, Math.min(pentatonic.length - 1, combo - 1))];
+  tone(f, f, 0.17, 0.12, 'triangle', 0, 0.004);
+  tone(f * 2, f * 2, 0.1, 0.05, 'sine', 0.028);
+}
+export function playMorph(phase: PlayerPhase) {
+  breath(650, 1900, 0.092, 0.04, 'bandpass');
+  if (phase === 'GROUND') tone(164, 85, 0.12, 0.10, 'triangle');
+  if (phase === 'SIGNAL') tone(460, 710, 0.11, 0.07, 'triangle');
+  if (phase === 'CLOCK') {
     tone(520, 540, 0.068, 0.07, 'square');
     tone(760, 780, 0.095, 0.065, 'triangle', 0.06);
   }
@@ -96,13 +103,23 @@ export function playSound(sound: Sound) {
       breath(480, 74, 0.29, 0.20, 'lowpass');
       tone(100, 31, 0.32, 0.32, 'sine');
       break;
-    case 'relay':
+    case 'boost':
       breath(280, 3150, 0.43, 0.12, 'bandpass');
       tone(270, 850, 0.28, 0.12, 'triangle');
       tone(880, 950, 0.46, 0.11, 'sine', 0.10);
       break;
     case 'unlock':
-      [392, 440, 494, 587, 784].forEach((f, i) => tone(f, f, 0.31, 0.13, 'triangle', i * 0.072));
+      breath(2400, 620, 0.22, 0.13, 'bandpass');
+      [196, 293.66, 392].forEach(f => tone(f, f, 0.32, 0.105, 'triangle'));
+      [246.94, 369.99, 493.88, 739.99].forEach(f => tone(f, f, 0.44, 0.08, 'triangle', 0.11));
+      break;
+    case 'phaseDash':
+      tone(660, 1240, 0.15, 0.11, 'triangle');
+      tone(1180, 1830, 0.14, 0.07, 'sine', 0.04);
+      break;
+    case 'laserHit':
+      breath(1720, 155, 0.17, 0.15, 'bandpass');
+      tone(175, 90, 0.15, 0.08, 'triangle');
       break;
     case 'fail':
       tone(107, 75, 0.25, 0.12, 'sawtooth');

@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { toon, glow, hull, ribbon } from './kit';
 import { PAL, rng, toTex } from './textures';
-import type { PlayerState } from './types';
+import type { PlayerPhase } from './types';
 
 export interface HeroPose {
   /** Horizontal speed in metres/second; physics owns all values in this pose. */
   speed: number;
   leanAngle: number;
   squashY: number;
-  state: PlayerState;
+  phase: PlayerPhase;
   grounded: boolean;
   boosting: boolean;
 }
@@ -442,9 +442,9 @@ export function buildHero(): Hero {
       last = t;
       // ~120 ms cross-fade between morph silhouettes.
       w.dt = dt;
-      w.high = THREE.MathUtils.damp(w.high, pose.state === 'HIGH' ? 1 : 0, 16, dt);
-      w.low = THREE.MathUtils.damp(w.low, pose.state === 'LOW' ? 1 : 0, 16, dt);
-      w.clock = THREE.MathUtils.damp(w.clock, pose.state === 'CLOCK' ? 1 : 0, 16, dt);
+      w.high = THREE.MathUtils.damp(w.high, pose.phase === 'SIGNAL' ? 1 : 0, 16, dt);
+      w.low = THREE.MathUtils.damp(w.low, pose.phase === 'GROUND' ? 1 : 0, 16, dt);
+      w.clock = THREE.MathUtils.damp(w.clock, pose.phase === 'CLOCK' ? 1 : 0, 16, dt);
       const sum = w.high + w.low + w.clock || 1;
       w.high /= sum; w.low /= sum; w.clock /= sum;
       w.speed = THREE.MathUtils.damp(w.speed, Math.min(1, pose.speed / 19), 6, dt);
