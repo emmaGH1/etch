@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4177 --strictPort",
     "qa:journey": "node checks/journey.mjs",
+    "qa:platformer": "node checks/platformer.mjs",
     "qa:deweb": "node scripts/deweb-check.mjs"
   },
   "dependencies": {

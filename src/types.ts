@@ -1,15 +1,111 @@
 export type PlayerPhase = 'SIGNAL' | 'GROUND' | 'CLOCK';
-export type GameScreen = 'title' | 'playing' | 'victory';
+export type PlayerForm = 'SPARK' | 'DIE' | 'FLOW' | 'CLOCK';
+export type GameScreen = 'title' | 'playing' | 'stage-clear' | 'victory';
 export type ConsensusMode = '2/2' | '1/2' | 'OFFLINE';
 export type CircuitMethod = 'eval' | 'step';
-/** Used only by the archived v1 island renderer. */
-export type CircuitKey = 1 | 2 | 3 | 4 | 5;
+export type StageTheme = 'reef' | 'sluice' | 'windmill' | 'foundry' | 'core';
 
 export const PHASES = {
   SIGNAL: { key: '1', bit: '1', color: '#b9ff39' },
   GROUND: { key: '2', bit: '0', color: '#ffcf73' },
   CLOCK: { key: '3', bit: '||', color: '#66fbd8' },
 } as const satisfies Record<PlayerPhase, { key: string; bit: string; color: string }>;
+
+export interface FormSpec {
+  id: PlayerForm;
+  phase: PlayerPhase;
+  key: string;
+  hintKey: string;
+  label: string;
+  verb: string;
+  bit: string;
+  color: string;
+  radius: number;
+  height: number;
+  speed: number;
+  jumpVy: number;
+  gravity: number;
+  maxFall: number;
+}
+
+export const FORMS: Record<PlayerForm, FormSpec> = {
+  SPARK: {
+    id: 'SPARK',
+    phase: 'SIGNAL',
+    key: '1',
+    hintKey: '1',
+    label: 'SPARK',
+    verb: 'JUMP',
+    bit: '1',
+    color: '#b9ff39',
+    radius: 0.44,
+    height: 1.08,
+    speed: 8.8,
+    jumpVy: 12.8,
+    gravity: 28,
+    maxFall: 26,
+  },
+  DIE: {
+    id: 'DIE',
+    phase: 'GROUND',
+    key: '2',
+    hintKey: '2 / Q',
+    label: 'DIE',
+    verb: 'SLAM',
+    bit: '0',
+    color: '#ffcf73',
+    radius: 0.46,
+    height: 1.02,
+    speed: 6.4,
+    jumpVy: 9.2,
+    gravity: 40,
+    maxFall: 34,
+  },
+  FLOW: {
+    id: 'FLOW',
+    phase: 'GROUND',
+    key: 'Shift',
+    hintKey: 'SHIFT',
+    label: 'FLOW',
+    verb: 'SLIP',
+    bit: '0',
+    color: '#5ce1e6',
+    radius: 0.42,
+    height: 0.36,
+    speed: 10.6,
+    jumpVy: 11.4,
+    gravity: 27,
+    maxFall: 24,
+  },
+  CLOCK: {
+    id: 'CLOCK',
+    phase: 'CLOCK',
+    key: '3',
+    hintKey: '3 / E',
+    label: 'CLOCK',
+    verb: 'FLOAT',
+    bit: '||',
+    color: '#66fbd8',
+    radius: 0.45,
+    height: 1.06,
+    speed: 7.6,
+    jumpVy: 9.4,
+    gravity: 11.5,
+    maxFall: 3.3,
+  },
+};
+
+export const FORM_ORDER: readonly PlayerForm[] = ['SPARK', 'DIE', 'FLOW', 'CLOCK'];
+
+export function formToPhase(form: PlayerForm): PlayerPhase {
+  return FORMS[form].phase;
+}
+
+export function phaseToDefaultForm(phase: PlayerPhase): PlayerForm {
+  if (phase === 'SIGNAL') return 'SPARK';
+  if (phase === 'CLOCK') return 'CLOCK';
+  return 'DIE';
+}
 
 export interface ProcessorMeta {
   id: number | 'fabx';
@@ -78,29 +174,225 @@ export interface GateSpec {
   lastProof?: CircuitProofRecord;
 }
 
-export interface OrbItem { id: number; s: number; lateral: number; heightOffset: number; bitValue: 0 | 1; collected: boolean }
-export interface BoostPadItem { id: number; s: number; lateral: number; length: number }
-export interface SweeperItem { id: number; s: number; height: number; speed: number; phaseOffset: number }
+export interface BoxDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  role: 'stone' | 'grass' | 'wood' | 'copper' | 'obsidian' | 'sand' | 'brick';
+  trim?: 'lime' | 'gold' | 'teal' | 'copper' | 'obsidian';
+  /** Lever ID that reveals/moves this drawbridge or gate platform. */
+  activeWhenLever?: string;
+  /** Offset added smoothly as lever tilt moves 0 -> 1. */
+  activeSlide?: [number, number, number];
+}
+
+export interface MovingPlatformDef {
+  id: string;
+  w: number;
+  h: number;
+  d: number;
+  kind: 'windmill' | 'balloon' | 'ferry';
+  motion: 'orbit' | 'bob' | 'pingpong';
+  /** Base center for bob/pingpong or hub center for orbit. */
+  x: number;
+  y: number;
+  z: number;
+  radius?: number;
+  angularSpeed?: number;
+  angleOffset?: number;
+  axis?: [number, number, number];
+  amp?: number;
+  speed?: number;
+  phaseOffset?: number;
+}
+
+export interface LowBarDef {
+  id: string;
+  x: number;
+  /** Y of floor directly under the low bar. */
+  y: number;
+  z: number;
+  w: number;
+  d: number;
+  /** Clearance height above y; FLOW (0.36m) fits, taller forms collide. */
+  clearance: number;
+  barHeight: number;
+  kind: 'copper-bar' | 'sluice-grate' | 'vault-beam';
+}
+
+export interface BreakableDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  kind: 'amber-glass' | 'skylight' | 'obsidian-seal';
+}
+
+export interface LeverDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  label: string;
+}
+
+export interface UpdraftDef {
+  id: string;
+  x: number;
+  z: number;
+  minY: number;
+  maxY: number;
+  radius: number;
+  liftSpeed: number;
+  kind: 'steam' | 'thermal';
+  requiresBreakableId?: string;
+  requiresLeverId?: string;
+}
+
+export interface SpringDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  boostVy: number;
+}
+
+export interface RelayRingDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+export interface OrbDef {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  bitValue: 0 | 1;
+}
+
+export interface WhisperZone {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  text: string;
+  hideWhenForm?: PlayerForm;
+  hideWhenLever?: string;
+  hideWhenBroken?: string;
+}
+
+export interface LevelDef {
+  stageIndex: number;
+  title: string;
+  subtitle: string;
+  clearQuote: string;
+  theme: StageTheme;
+  accent: string;
+  skyZenith: string;
+  skyMid: string;
+  skyHorizon: string;
+  seaColor: string;
+  hazardType: 'water' | 'lava';
+  hazardY: number;
+  spawn: [number, number, number];
+  checkpoints: [number, number, number][];
+  altar: [number, number, number];
+  landmarkCenter: [number, number, number];
+  solids: BoxDef[];
+  movingPlatforms: MovingPlatformDef[];
+  lowBars: LowBarDef[];
+  breakables: BreakableDef[];
+  levers: LeverDef[];
+  updrafts: UpdraftDef[];
+  springs: SpringDef[];
+  relayRings: RelayRingDef[];
+  orbs: OrbDef[];
+  whispers: WhisperZone[];
+}
+
+export interface StageProgressSummary {
+  stageIndex: number;
+  title: string;
+  passed: boolean;
+  orbsCollected: number;
+  totalOrbs: number;
+  clearTimeSec: number | null;
+}
+
+export interface WorldDynamicState {
+  stageIndex: number;
+  orbsCollected: boolean[];
+  leversFlipped: Record<string, boolean>;
+  leverTilt: Record<string, number>;
+  breakablesBroken: Record<string, boolean>;
+  relayCharged: boolean;
+  altarPassed: boolean;
+  evaluating: boolean;
+  simTime: number;
+}
+
+export interface PlayerFrameSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  camYaw: number;
+  form: PlayerForm;
+  phase: PlayerPhase;
+  grounded: boolean;
+  slamming: boolean;
+  inUpdraft: boolean;
+  squashY: number;
+  shadowY: number;
+  shadowScale: number;
+  respawnFlash: number;
+  speed: number;
+}
 
 export interface GameHudState {
   screen: GameScreen;
+  stageIndex: number;
+  stageTitle: string;
+  stageSubtitle: string;
+  stageClearQuote: string;
+  stageProgress: StageProgressSummary[];
   processor: ProcessorMeta;
   featuredProcessors: ProcessorMeta[];
   loadingProcessor: boolean;
   processorError: string;
+  form: PlayerForm;
   phase: PlayerPhase;
   score: number;
   combo: number;
   maxCombo: number;
   orbsCollected: number;
   totalOrbs: number;
-  speedKmh: number;
-  progressPct: number;
+  stageOrbsCollected: number;
+  stageTotalOrbs: number;
   elapsedSec: number;
+  stageElapsedSec: number;
   gates: GateSpec[];
   gatesCleared: number;
   busChargeBits: number;
   latchStateHex: string;
+  relayCharged: boolean;
+  nearAltar: boolean;
   blockNumber: number | null;
   consensusMode: ConsensusMode;
   rpcCut: boolean;
@@ -108,6 +400,7 @@ export interface GameHudState {
   lastProof: CircuitProofRecord | null;
   receipt: CircuitProofRecord[];
   grade: 'S' | 'A' | 'B';
+  whisper: string;
   feedbackBanner: { text: string; tone: 'lime' | 'gold' | 'red'; expiresAt: number } | null;
   muted: boolean;
   airborne: boolean;

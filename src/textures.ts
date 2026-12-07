@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BoxDef } from './types';
 
 export const PAL = {
   obsidian: '#121212',
@@ -8,7 +9,7 @@ export const PAL = {
   cream: '#F7F6F2',
   terracotta: '#99472F',
   navy: '#1b2547',
-  ink: '#17121d',
+  ink: '#141821',
   concrete: '#d9c6a5',
   copper: '#e0873d',
 };
@@ -802,6 +803,98 @@ export function waferTex(): THREE.CanvasTexture {
   ctx.fillStyle = 'rgba(190,150,70,0.75)';
   for (let x = 0; x < W; x += 16) ctx.fillRect(x, 0, 1.5, H);
   for (let y = 0; y < H; y += 16) ctx.fillRect(0, y, W, 1.5);
+  return toTex(c);
+}
+
+/** Small tileable painted surfaces for the island dioramas. A tile covers four metres. */
+export function surfaceTex(role: BoxDef['role']): THREE.CanvasTexture {
+  const S = 256;
+  const [c, ctx] = cnv(S, S);
+  const r = rng(137 + role.charCodeAt(0) * 11 + role.charCodeAt(1));
+  const palette: Record<BoxDef['role'], string[]> = {
+    stone: ['#c59869', '#ffedbf', '#f2d5a6', '#f8dfb3', '#eac399'],
+    grass: ['#53b66a', '#44ab65', '#68c86e', '#7bd378', '#398e58'],
+    wood: ['#72422b', '#eeb969', '#cf8946', '#df9c51', '#f3c97e'],
+    copper: ['#aa654f', '#de9760', '#f1b77b', '#d1804e', '#ffdb91'],
+    obsidian: ['#252039', '#42405d', '#51516f', '#383651', '#686685'],
+    sand: ['#f6dfad', '#f0cc91', '#ffedc3', '#e0b985', '#ffe3ad'],
+    brick: ['#e6a47e', '#c86946', '#df855a', '#e98563', '#d17752'],
+  };
+  const p = palette[role];
+  ctx.fillStyle = p[0]; ctx.fillRect(0, 0, S, S);
+  const pick = () => p[1 + Math.floor(r() * 4)];
+  if (role === 'grass' || role === 'sand') {
+    // Small, sparse brush marks rather than noisy photoreal texture grain.
+    for (let i = 0; i < 105; i++) {
+      const x = r() * S, y = r() * S, s = 1 + r() * (i < 24 ? 7 : 2.4);
+      ctx.fillStyle = pick(); ctx.globalAlpha = i < 24 ? 0.42 : 0.73;
+      for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
+        ctx.beginPath(); ctx.ellipse(x + ox, y + oy, s, s * 0.58, -0.4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    if (role === 'grass') {
+      ctx.strokeStyle = '#388a52'; ctx.lineWidth = 1.4;
+      for (let i = 0; i < 16; i++) {
+        const x = 8 + r() * 240, y = 8 + r() * 240;
+        ctx.beginPath(); ctx.moveTo(x - 4, y - 4); ctx.lineTo(x, y); ctx.lineTo(x + 2, y - 6); ctx.stroke();
+      }
+    }
+  } else {
+    const rows = role === 'brick' ? 10 : role === 'wood' ? 6 : role === 'obsidian' ? 3 : 4;
+    const cols = role === 'wood' ? 2 : role === 'brick' ? 5 : 4;
+    const w = S / cols, h = S / rows;
+    for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+      const x = (col - (row % 2) * 0.5) * w, y = row * h;
+      const fill = pick();
+      const draw = (px: number) => {
+        ctx.fillStyle = fill; rrect(ctx, px + 1.2, y + 1.3, w - 2.4, h - 2.6, 1.8); ctx.fill();
+        ctx.fillStyle = 'rgba(255,245,215,.30)'; ctx.fillRect(px + 3, y + 2.2, w - 6, 1.8);
+        ctx.fillStyle = 'rgba(51,28,36,.14)'; ctx.fillRect(px + 2.5, y + h - 4, w - 5, 2);
+      };
+      draw(x); if (x < 0) draw(x + S);
+    }
+    if (role === 'wood') {
+      for (let i = 0; i < 62; i++) {
+        const x = r() * S, y = r() * S, wv = 8 + r() * 54;
+        ctx.strokeStyle = i % 2 ? '#754d3055' : '#fff4c27a'; ctx.lineWidth = 1.2;
+        for (const px of [x, x - S]) {
+          ctx.beginPath(); ctx.moveTo(px, y); ctx.bezierCurveTo(px + wv * .25, y - 2.4, px + wv * .62, y + 2.1, px + wv, y); ctx.stroke();
+        }
+      }
+    } else if (role === 'copper' || role === 'obsidian') {
+      for (let i = 0; i < 13; i++) {
+        const x = 8 + (i % 7) * 37, y = i < 7 ? 13 : 143;
+        ctx.strokeStyle = role === 'copper' ? '#823d315e' : '#d0935c91'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 24); ctx.lineTo(x + 12, y + 36); ctx.lineTo(x + 12, y + 62); ctx.stroke();
+        for (const [vx, vy] of [[x, y], [x + 12, y + 62]]) {
+          ctx.fillStyle = role === 'copper' ? '#ffdc94' : '#e6b177'; ctx.beginPath(); ctx.arc(vx, vy, 3, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    } else {
+      ctx.fillStyle = '#9c6b4149';
+      for (let i = 0; i < 120; i++) ctx.fillRect(r() * S, r() * S, 1 + r() * 2, 1 + r() * 1.5);
+    }
+  }
+  return toTex(c);
+}
+
+/** Printed balloon fabric with contrasting gores and repeating X Layer badge. */
+export function islandBalloonTex(index: number): THREE.CanvasTexture {
+  const W = 512, H = 256;
+  const [c, ctx] = cnv(W, H);
+  const colors = [
+    ['#ff755b', '#ffce72', '#fff1c8'], ['#17baad', '#74e8d4', '#fff1ce'], ['#826bdd', '#f5a252', '#ffe4bb'],
+  ][index % 3];
+  for (let i = 0; i < 12; i++) {
+    const x = i * W / 12;
+    ctx.fillStyle = colors[i % colors.length]; ctx.fillRect(x, 0, W / 12 + 1, H);
+    ctx.fillStyle = '#14182144'; ctx.fillRect(x, 0, 2, H);
+    ctx.fillStyle = '#ffffff48'; ctx.fillRect(x + 4, 0, 1, H);
+  }
+  ctx.fillStyle = PAL.ink; ctx.fillRect(0, 101, W, 61);
+  ctx.fillStyle = colors[2]; ctx.fillRect(0, 106, W, 51);
+  for (let i = 0; i < 4; i++) drawXMark(ctx, 42 + i * 128, 115, 11, PAL.ink, { bars: true });
   return toTex(c);
 }
 

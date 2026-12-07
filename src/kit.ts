@@ -5,7 +5,7 @@ let gradient: THREE.DataTexture | null = null;
 /** 3-step cel ramp shared by every toon material. */
 export function toonRamp(): THREE.DataTexture {
   if (!gradient) {
-    gradient = new THREE.DataTexture(new Uint8Array([96, 178, 255]), 3, 1, THREE.RedFormat);
+    gradient = new THREE.DataTexture(new Uint8Array([72, 161, 255]), 3, 1, THREE.RedFormat);
     gradient.minFilter = gradient.magFilter = THREE.NearestFilter;
     gradient.generateMipmaps = false;
     gradient.needsUpdate = true;
@@ -22,6 +22,8 @@ export function toon(
     emissiveIntensity?: number;
     side?: THREE.Side;
     transparent?: boolean;
+    opacity?: number;
+    depthWrite?: boolean;
     fog?: boolean;
   } = {},
 ): THREE.MeshToonMaterial {
@@ -34,11 +36,13 @@ export function toon(
     emissiveIntensity: opts.emissiveIntensity ?? 1,
     side: opts.side ?? THREE.FrontSide,
     transparent: opts.transparent ?? false,
+    opacity: opts.opacity ?? 1,
+    depthWrite: opts.depthWrite ?? true,
     fog: opts.fog ?? true,
   });
 }
 
-/** HDR unlit glow (values > 1 feed the bloom pass). */
+/** Self-lit pigment: remains punchy under ACES without a bloom pass. */
 export function glow(hex: THREE.ColorRepresentation, intensity = 2.2, additive = false, opacity = 1): THREE.MeshBasicMaterial {
   const c = new THREE.Color(hex).multiplyScalar(intensity);
   return new THREE.MeshBasicMaterial({
@@ -52,9 +56,13 @@ export function glow(hex: THREE.ColorRepresentation, intensity = 2.2, additive =
   });
 }
 
-const inkHull = new THREE.MeshBasicMaterial({ color: PAL.ink, side: THREE.BackSide });
-const inkLine = new THREE.LineBasicMaterial({ color: PAL.ink, transparent: true, opacity: 0.85 });
-const inkLineSoft = new THREE.LineBasicMaterial({ color: PAL.ink, transparent: true, opacity: 0.45 });
+const inkHull = new THREE.MeshBasicMaterial({ color: PAL.ink, side: THREE.BackSide, toneMapped: false });
+const inkLine = new THREE.LineBasicMaterial({ color: PAL.ink, transparent: true, opacity: 0.85, toneMapped: false });
+const inkLineSoft = new THREE.LineBasicMaterial({ color: PAL.ink, transparent: true, opacity: 0.48, toneMapped: false });
+
+export function isSharedInk(mat: THREE.Material) {
+  return mat === inkHull || mat === inkLine || mat === inkLineSoft;
+}
 
 /** Back-face inverted-hull ink outline with constant world thickness. */
 export function hull(mesh: THREE.Mesh, t = 0.06): THREE.Mesh {

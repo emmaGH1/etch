@@ -1,6 +1,7 @@
-import type { PlayerPhase } from './types';
+import { formToPhase, type PlayerForm, type PlayerPhase } from './types';
 
-type Sound = 'jump' | 'slam' | 'boost' | 'unlock' | 'fail' | 'core' | 'phaseDash' | 'laserHit';
+type Sound = 'jump' | 'slam' | 'land' | 'spring' | 'splash' | 'lever' | 'break' | 'relay' | 'unlock' | 'fail' | 'core' | 'stageClear'
+  | 'boost' | 'phaseDash' | 'laserHit';
 const pentatonic = [392, 440, 494, 587, 659, 784, 880, 988];
 const MIN_GAIN = 0.0001;
 let context: AudioContext | undefined;
@@ -93,6 +94,11 @@ export function playMorph(phase: PlayerPhase) {
     tone(760, 780, 0.095, 0.065, 'triangle', 0.06);
   }
 }
+export function playFormShift(form: PlayerForm) {
+  if (form !== 'FLOW') { playMorph(formToPhase(form)); return; }
+  breath(2350, 480, .16, .075, 'bandpass');
+  tone(380, 185, .14, .075, 'sine');
+}
 export function playSound(sound: Sound) {
   switch (sound) {
     case 'jump':
@@ -103,6 +109,31 @@ export function playSound(sound: Sound) {
       breath(480, 74, 0.29, 0.20, 'lowpass');
       tone(100, 31, 0.32, 0.32, 'sine');
       break;
+    case 'land':
+      breath(580, 130, .095, .09, 'lowpass');
+      tone(119, 48, .105, .13, 'sine');
+      break;
+    case 'splash':
+      breath(2150, 180, .36, .22, 'bandpass');
+      tone(490, 110, .19, .065, 'sine', .04);
+      tone(290, 95, .22, .055, 'sine', .12);
+      break;
+    case 'lever':
+      breath(1450, 290, .12, .09, 'bandpass');
+      tone(220, 98, .13, .14, 'triangle');
+      tone(342, 310, .12, .075, 'triangle', .085);
+      break;
+    case 'break':
+      breath(5400, 670, .34, .2, 'bandpass');
+      [1220, 1640, 930].forEach((f, i) => tone(f, f * .71, .13 + i * .034, .065, 'triangle', i * .028, .004));
+      break;
+    case 'relay':
+      [440, 660, 880].forEach((f, i) => tone(f, f * 1.03, .23, .105, 'triangle', i * .055));
+      break;
+    case 'stageClear':
+      [349.23, 440, 523.25, 698.46].forEach((f, i) => tone(f, f, .32 + i * .04, .079, 'triangle', .13 + i * .071));
+      break;
+    case 'spring':
     case 'boost':
       breath(280, 3150, 0.43, 0.12, 'bandpass');
       tone(270, 850, 0.28, 0.12, 'triangle');

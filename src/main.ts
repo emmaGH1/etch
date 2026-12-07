@@ -4,20 +4,14 @@ import '@fontsource/jetbrains-mono/latin-500.css';
 import '@fontsource/jetbrains-mono/latin-700.css';
 import './style.css';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { CourseView } from './course-view';
-import { HAZE, makeClouds, makeCoast, makeSea, makeSky, SUN_DIR } from './env';
-import { Game, type GameQA, type RiderFrame, type WorldEvent } from './game';
+import { makeEnvironment, SUN_DIR } from './env';
+import { Game, type GameQA, type WorldEvent, type WorldRendererHooks } from './game';
 import { buildHero } from './hero';
 import { renderHUD } from './hud';
-import { TRACK_LENGTH, type SiliconTrack } from './track';
-import { PHASES, type GameHudState } from './types';
+import { boxBounds } from './levels';
+import { FORMS, PHASES, type LevelDef } from './types';
 import { VfxSystem } from './vfx';
-import { createImpactPostPass, resetImpactPostUniforms, setImpactTargetWorldPos } from './vfx-kit';
+import { WorldView } from './world-view';
 
 declare global {
   interface Window {
@@ -27,359 +21,233 @@ declare global {
 }
 
 function installFavicon() {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 32;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.fillStyle = '#101b23'; ctx.fillRect(0, 0, 32, 32);
-  ctx.fillStyle = '#b9ff39';
-  for (const [x, y] of [[4, 4], [20, 4], [12, 12], [4, 20], [20, 20]]) ctx.fillRect(x, y, 8, 8);
-  const link = document.createElement('link'); link.rel = 'icon'; link.href = canvas.toDataURL('image/png');
-  document.head.append(link);
+  const c=document.createElement('canvas'); c.width=c.height=32;
+  const ctx=c.getContext('2d'); if(!ctx)return;
+  ctx.fillStyle='#141821'; ctx.fillRect(0,0,32,32);
+  ctx.fillStyle='#b9ff39';
+  for(const [x,y] of [[4,4],[20,4],[12,12],[4,20],[20,20]])ctx.fillRect(x,y,8,8);
+  const link=document.createElement('link'); link.rel='icon'; link.href=c.toDataURL('image/png'); document.head.append(link);
 }
 
-/** Warm the neutral RoomEnvironment so copper, gold, obsidian and the board trim reflect a golden-hour sky. */
-function warmRoom(room: THREE.Scene) {
-  const warm = new THREE.Color('#ffd9a6'), sky = new THREE.Color('#bfdcff');
-  room.traverse(obj => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    const mat = obj.material as THREE.MeshBasicMaterial | THREE.MeshStandardMaterial;
-    if (mat instanceof THREE.MeshBasicMaterial) mat.color.multiply(obj.position.y > 10 ? sky : warm);
-    else if (mat instanceof THREE.MeshStandardMaterial) mat.color.multiply(new THREE.Color('#d8c2a4'));
-  });
-}
-
-const WORLD_UP = new THREE.Vector3(0, 1, 0);
-
-async function boot() {
+function boot() {
   installFavicon();
-  await Promise.all([document.fonts.load('700 30px "Space Grotesk"'), document.fonts.load('700 12px "JetBrains Mono"')]);
-  const canvas = document.getElementById('scene') as HTMLCanvasElement;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
-  const gl = renderer.getContext();
-  const debug = gl.getExtension('WEBGL_debug_renderer_info');
-  const gpu = debug ? String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : '';
-  const software = /swiftshader|llvmpipe|software|basic render/i.test(gpu);
-  const coarse = matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
-  const params = new URLSearchParams(location.search);
-  const forced = params.get('gfx');
-  /** high = desktop GPU · medium = touch GPU · low = software rasteriser (headless CI) or ?gfx=low. */
-  const tier = forced === 'high' || forced === 'medium' || forced === 'low' ? forced : software ? 'low' : coarse ? 'medium' : 'high';
-  document.documentElement.dataset.gfx = tier;
-  const shadowSize = tier === 'high' ? 2048 : 1024;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.shadowMap.enabled = tier !== 'low';
-  // r187 folded PCFSoftShadowMap into PCFShadowMap (soft Vogel-disk PCF); `shadow.radius` sets the softness.
-  renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.setClearColor(HAZE);
-
-  const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(HAZE, 195, 840);
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const room = new RoomEnvironment();
-  warmRoom(room);
-  scene.environment = pmrem.fromScene(room, 0.04).texture;
-  scene.environmentIntensity = 0.4;
-  room.dispose();
-  pmrem.dispose();
-
-  const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.25, 2600);
-  const sun = new THREE.DirectionalLight('#ffe2bb', 2.25);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(shadowSize, shadowSize);
-  const EXTENT = 52;
-  Object.assign(sun.shadow.camera, { left: -EXTENT, right: EXTENT, top: EXTENT, bottom: -EXTENT, near: 1, far: 340 });
+  const canvas=document.getElementById('scene') as HTMLCanvasElement;
+  const hudRoot=document.getElementById('hud')!;
+  const renderer=new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const gl=renderer.getContext(), debug=gl.getExtension('WEBGL_debug_renderer_info');
+  const gpu=debug ? String(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : '';
+  const coarse=matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints>0;
+  const parameters=new URLSearchParams(location.search), force=parameters.get('gfx');
+  const tier=force==='high'||force==='medium'||force==='low'?force:/swiftshader|llvmpipe|software|basic render/i.test(gpu)?'low':coarse?'medium':'high';
+  const low=tier==='low';
+  const motion=matchMedia('(prefers-reduced-motion: reduce)');
+  document.documentElement.dataset.gfx=tier;
+  renderer.outputColorSpace=THREE.SRGBColorSpace;
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure=1.04;
+  renderer.shadowMap.enabled=!low;
+  renderer.shadowMap.type=THREE.PCFShadowMap;
+  renderer.setClearColor('#bce9ea');
+  const scene=new THREE.Scene();
+  const camera=new THREE.PerspectiveCamera(49,1,.105,950);
+  const env=makeEnvironment(scene);
+  const sun=new THREE.DirectionalLight('#fff2d4',2.69), bounce=new THREE.HemisphereLight('#c4e9ff','#b3a38a',.94);
+  scene.add(sun,sun.target,bounce);
+  const shadowSize=tier==='high'?2048:1024, extent=25;
+  sun.castShadow=!low;
+  sun.shadow.mapSize.set(shadowSize,shadowSize);
+  Object.assign(sun.shadow.camera,{left:-extent,right:extent,bottom:-extent,top:extent,near:.5,far:130});
   sun.shadow.camera.updateProjectionMatrix();
-  sun.shadow.bias = -0.00035;
-  sun.shadow.normalBias = 0.045;
-  sun.shadow.radius = 2.5;
-  scene.add(sun, sun.target, new THREE.HemisphereLight('#c8e8ff', '#5d8a96', 0.44));
+  sun.shadow.bias=-.0002;
+  sun.shadow.normalBias=.031;
+  sun.shadow.radius=1;
 
-  const sky = makeSky(), sea = makeSea(tier === 'low');
-  scene.add(sky, sea.mesh, makeCoast(sea.uniforms.uTime), makeClouds());
-  const hero = buildHero();
-  hero.group.traverse(o => { if (o instanceof THREE.Mesh && o.castShadow) o.receiveShadow = true; });
-  const vfx = new VfxSystem(tier !== 'high');
-  scene.add(hero.group, vfx.group);
+  const hero=buildHero(), vfx=new VfxSystem(low);
+  scene.add(hero.group,hero.shadowMesh,vfx.group);
+  const target=new THREE.Vector3(), safe=new THREE.Vector3(), desired=new THREE.Vector3(), eye=new THREE.Vector3(), anchor=new THREE.Vector3();
+  const trail=new THREE.Vector3(), orbit=new THREE.Vector3(), orbitLook=new THREE.Vector3(), aim=new THREE.Vector3(), look=new THREE.Vector3();
+  const sunRight=new THREE.Vector3().crossVectors(camera.up,SUN_DIR).normalize();
+  const sunUp=new THREE.Vector3().crossVectors(SUN_DIR,sunRight).normalize();
+  const snapLength=2*extent/shadowSize;
+  const ray=new THREE.Ray(), hit=new THREE.Vector3(), inflated=new THREE.Box3();
+  let safeLength=0;
+  let world: WorldView | undefined;
+  let level: LevelDef | undefined;
+  let resetCamera=true;
+  let titleMix=1, fov=49;
+  let drift=0, lastWake=0;
+  const daySun=new THREE.Color('#fff2d4'), eveningSun=new THREE.Color('#ffd298'), coreSun=new THREE.Color('#ffb585');
+  const daySky=new THREE.Color('#c4e9ff'), coreSky=new THREE.Color('#9aa5ff');
+  const targetCol=new THREE.Color();
+  const qa=import.meta.env.DEV||navigator.webdriver||parameters.get('qa')==='1';
+  const side=qa&&parameters.get('cam')==='side';
 
-  /* Post: HDR scene → selective bloom (only > 1.04 linear) → ACES + sRGB OutputPass → studio vfx-kit ImpactPostPass. */
-  const samples = tier === 'low' ? 0 : tier === 'medium' ? 2 : 4;
-  const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples });
-  const composer = new EffectComposer(renderer, target);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.26, 0.34, 1.04);
-  bloom.enabled = tier !== 'low' || params.get('bloom') === '1';
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  const impactPass = createImpactPostPass(innerWidth / Math.max(1, innerHeight));
-  composer.addPass(impactPass);
-  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  const fxTarget = new THREE.Vector3();
-  const fx = { shockP: 0, shockS: 0, impactT: 0, impactDur: 0.06, impactMode: 1, washT: 0, washDur: 0.25, chroma: 0, flash: 0 };
-  const triggerFx = (pos: THREE.Vector3, colA: string, colB: string, opts: { shock?: number; impact?: number; mode?: number; wash?: number; chroma?: number; flash?: number }) => {
-    fxTarget.copy(pos);
-    if (opts.shock) { fx.shockS = opts.shock; fx.shockP = 0.001; }
-    if (opts.impact && !reducedMotion.matches) { fx.impactT = opts.impact; fx.impactDur = opts.impact; fx.impactMode = opts.mode ?? 1; }
-    if (opts.wash) { fx.washT = opts.wash; fx.washDur = opts.wash; }
-    if (opts.chroma) fx.chroma = Math.max(fx.chroma, opts.chroma);
-    if (opts.flash) fx.flash = Math.max(fx.flash, opts.flash);
-    (impactPass.uniforms.uWashColorA.value as THREE.Color).set(colA);
-    (impactPass.uniforms.uWashColorB.value as THREE.Color).set(colB);
-  };
-
-  /* Follow sun: texel-snapped orthographic shadow frustum centred on the action. */
-  const axisR = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_DIR).normalize();
-  const axisU = new THREE.Vector3().crossVectors(SUN_DIR, axisR).normalize();
-  const texel = (2 * EXTENT) / shadowSize;
-  const snapped = new THREE.Vector3();
-  const sideCam = params.get('cam') === 'side' && (import.meta.env.DEV || navigator.webdriver);
-  const followSun = (center: THREE.Vector3) => {
-    const r = Math.round(center.dot(axisR) / texel) * texel, u = Math.round(center.dot(axisU) / texel) * texel, f = center.dot(SUN_DIR);
-    snapped.copy(axisR).multiplyScalar(r).addScaledVector(axisU, u).addScaledVector(SUN_DIR, f);
-    sun.target.position.copy(snapped);
-    sun.position.copy(snapped).addScaledVector(SUN_DIR, 170);
-    sun.target.updateMatrixWorld();
-  };
-
-  let course: CourseView | undefined;
-  let track: SiliconTrack;
-  let resetCamera = true;
-  /** 1 = cinematic establishing orbit; decays to 0 as the camera swoops behind the surfer. */
-  let titleMix = 1, swoopFrom = -1;
-  const cleanCam = new THREE.Vector3(), desired = new THREE.Vector3(), look = new THREE.Vector3(), aim = new THREE.Vector3();
-  const orbitPos = new THREE.Vector3(), orbitLook = new THREE.Vector3(), camRight = new THREE.Vector3(), camDir = new THREE.Vector3();
-  const finalPos = new THREE.Vector3(), finalLook = new THREE.Vector3(), shadowCenter = new THREE.Vector3();
-  const endFrame = { back: new THREE.Vector3(), right: new THREE.Vector3() };
-  let chaseFov = 46;
-
-  const chaseCamera = (rider: Readonly<RiderFrame>, dt: number, portrait: boolean) => {
-    const { tangent, right } = rider.trackFrame;
-    const reach = 7.1 + Math.min(rider.speed / 44, 1) * 2.35;
-    desired.copy(rider.position).addScaledVector(tangent, -reach).addScaledVector(right, -rider.steer * 0.22);
-    desired.y = Math.max(rider.groundY + 3.4, rider.position.y + 2.85);
-    const ahead = Math.min(TRACK_LENGTH, rider.s + 15.0);
-    track.surfacePoint(ahead, rider.lateral * 0.49, 1.42, aim);
-    aim.y += Math.min(1.6, Math.max(0, rider.position.y - rider.groundY) * 0.45);
-    cleanCam.lerp(desired, resetCamera ? 1 : 1 - Math.exp(-13 * dt));
-    look.lerp(aim, resetCamera ? 1 : 1 - Math.exp(-12 * dt));
-    const nextFov = (portrait ? 59 : 46) + Math.max(0, rider.speed - 17) * 0.23;
-    chaseFov = resetCamera ? nextFov : THREE.MathUtils.damp(chaseFov, nextFov, 6, dt);
-    resetCamera = false;
-  };
-  const orbitCamera = (time: number, portrait: boolean) => {
-    if (!course) return;
-    const f = track.sample(TRACK_LENGTH);
-    endFrame.back.set(-f.tangent.x, 0, -f.tangent.z).normalize();
-    endFrame.right.set(-f.tangent.z, 0, f.tangent.x).normalize();
-    const theta = 0.42 + Math.sin(time * 0.05) * 0.62;
-    const radius = portrait ? 104 : 86;
-    const base = course.coreBase;
-    orbitPos.copy(base).addScaledVector(endFrame.back, Math.cos(theta) * radius).addScaledVector(endFrame.right, Math.sin(theta) * radius);
-    orbitPos.y = base.y + 17 + 4 * Math.sin(time * 0.08);
-    orbitLook.copy(base).lerp(course.corePoint, 0.42);
-    // Keep the monument on the right third: the title card owns the left.
-    camDir.subVectors(orbitLook, orbitPos).normalize();
-    camRight.crossVectors(camDir, WORLD_UP).normalize();
-    orbitLook.addScaledVector(camRight, portrait ? 0 : -radius * 0.17);
-  };
-
-  const effects = (event: WorldEvent) => {
-    course?.event(event);
-    const tangent = track.sample(event.s).tangent;
-    switch (event.type) {
-      case 'reset': resetCamera = true; break;
+  function spectacle(e: WorldEvent) {
+    const p=e.position, accent=level?.accent??PHASES.SIGNAL.color;
+    const lifted=(h: number)=>({x:p.x,y:p.y+h,z:p.z});
+    switch(e.type){
+      case 'reset': case 'recover': resetCamera=true; break;
+      case 'form':
+        vfx.ring(p,FORMS[e.form].color,1.15,.31);
+        vfx.burst(lifted(.33),FORMS[e.form].color,9,.61); break;
       case 'orb': {
-        const bit = track.orbs[event.id]?.bitValue;
-        vfx.spawnPop(event.position.setY(event.position.y + 0.55), bit === 0 ? '#ffcf73' : '#b9ff39');
-        break;
+        const color=e.bitValue?'#c8ff5c':'#ffd080';
+        vfx.ring(p,color,.66,.27,true);vfx.burst(p,color,8,.54);break;
       }
-      case 'phase':
-        vfx.spawnRing(event.position, PHASES[event.phase].color, 1.9, 0.34);
-        vfx.spawnVortex(event.position, PHASES[event.phase].color, 2.2, 0.48);
-        vfx.spawnFlash(event.position.setY(event.position.y + 0.9), PHASES[event.phase].color, 1.2, 0.22);
-        break;
-      case 'jump': vfx.spawnRing(event.position, '#fff4da', 1.6, 0.32); break;
-      case 'land': vfx.spawnRing(event.position, '#fff4da', 1.1, 0.24, undefined, 0, 0.7); break;
+      case 'jump': vfx.ring(p,'#fff2d4',.79,.29); break;
+      case 'land': vfx.ring(p,'#ffedcb',.79,.25);vfx.burst(p,'#f1cfaa',5,.32);break;
       case 'slam':
-        vfx.spawnShockwave(event.position, '#ffcf73', 3.4);
-        vfx.spawnVortex(event.position, '#ffb838', 3.6, 0.55);
-        vfx.spawnBurst(event.position, '#ffcf73', 10, 0.8);
-        break;
-      case 'boost':
-        vfx.spawnRing(event.position, '#66fbd8', event.source === 'ramp' ? 5 : 3.6, 0.55);
-        vfx.spawnSlash(event.position, '#38f5ff', event.source === 'ramp' ? 3.2 : 2.3, 0.42, tangent);
-        vfx.spawnStreaks(event.position, tangent, '#66fbd8', event.source === 'ramp' ? 26 : 16);
-        if (event.source === 'ramp') triggerFx(event.position, '#38f5ff', '#b9ff39', { shock: 0.55, chroma: 0.008, flash: 0.35 });
-        break;
+        vfx.ring(p,'#ffcf73',2.65,.42);vfx.ring(p,'#fff4cd',1.61,.3);vfx.burst(p,'#ffc579',13,.79,true);break;
+      case 'splash': {
+        const color=e.hazard==='lava'?'#ff9b43':'#aaffed';
+        const surface={x:p.x,y:(level?.hazardY??p.y)+.035,z:p.z};
+        vfx.ring(surface,color,1.89,.69);vfx.burst(surface,color,16,.77);break;
+      }
+      case 'lever': case 'spring': case 'checkpoint':
+        vfx.ring(p,e.type==='spring'?'#b9ff39':accent,1.47,.47);vfx.burst(p,accent,8,.69);break;
       case 'relay':
-        vfx.spawnShockwave(event.position, '#b9ff39', 6, tangent);
-        vfx.spawnSlash(event.position, '#b9ff39', 4.4, 0.52, tangent);
-        vfx.spawnShards(event.position, '#ffcf73', 14, 5, tangent);
-        triggerFx(event.position, '#b9ff39', '#ffcf73', { shock: 0.75, wash: 0.24, chroma: 0.008 });
-        break;
-      case 'sweeper': vfx.spawnBurst(event.position, event.phased ? '#66fbd8' : '#ff6485', event.phased ? 10 : 14); break;
-      case 'gate-scan': vfx.spawnRing(track.surfacePoint(event.gate.s, 0, 3), '#66fbd8', 5.2, 0.6, tangent); break;
-      case 'gate-resolved': {
-        const p = track.surfacePoint(event.gate.s, 0, 3);
-        const gateTangent = track.sample(event.gate.s).tangent;
-        if (event.proof.passed) {
-          vfx.spawnShockwave(p, '#b9ff39', 7, gateTangent);
-          vfx.spawnVortex(p, '#b9ff39', 4.6, 0.7, gateTangent);
-          vfx.spawnSlash(p, '#38f5ff', 4.8, 0.52, gateTangent);
-          vfx.spawnShards(p, '#b9ff39', 24, 8, gateTangent);
-          vfx.spawnFlash(p, '#b9ff39', 3.5, 0.3);
-          vfx.spawnBurst(p, '#b9ff39', 18);
-          triggerFx(p, '#b9ff39', '#ffcf73', { shock: 0.85, impact: 0.06, mode: event.gate.index % 2 ? 1 : 3, wash: 0.26, chroma: 0.009, flash: 0.5 });
-          const curve = course?.conduitCurve(event.gate.index);
-          if (curve) vfx.spawnTravel(curve, '#ffcf73', 1.7);
-          if (event.gate.index === 5 && course) {
-            vfx.spawnShockwave(course.corePoint, '#ffcf73', 16);
-            vfx.spawnShards(course.corePoint, '#ffcf73', 26, 7);
-          }
-        } else {
-          vfx.spawnRing(p, '#ff6485', 3.4, 0.5, gateTangent);
-          vfx.spawnVortex(p, '#ff3d5e', 3.4, 0.55, gateTangent);
-          vfx.spawnBurst(p, '#ff886a', 10, 0.7);
-          triggerFx(p, '#ff3d5e', '#ffcf73', { impact: 0.055, mode: 4, wash: 0.22, chroma: 0.016 });
-        }
-        break;
-      }
-      case 'core':
-        if (course) {
-          vfx.spawnShockwave(course.corePoint, '#ffcf73', 18);
-          vfx.spawnVortex(course.corePoint, '#ffcf73', 12, 1.1);
-          vfx.spawnSlash(course.corePoint, '#b9ff39', 9, 0.75);
-          vfx.spawnShards(course.corePoint, '#ffcf73', 30, 9);
-          vfx.spawnFlash(course.corePoint, '#fff4da', 7, 0.6);
-          triggerFx(course.corePoint, '#ffcf73', '#b9ff39', { shock: 0.95, impact: 0.07, mode: 0, wash: 0.35, chroma: 0.01, flash: 0.65 });
-        }
-        vfx.spawnBurst(event.position, '#ffcf73', 28);
-        break;
+        vfx.ring(p,'#94fff2',2.65,.65);vfx.burst(p,'#a9ffab',19,.88);break;
+      case 'gate-scan': vfx.ring(lifted(.51),accent,2.27,.51);break;
+      case 'gate-resolved':
+        vfx.ring(lifted(.51),e.proof.passed?'#c0ff6b':'#ff7665',e.proof.passed?3.9:2.2,.58);
+        vfx.burst(lifted(.95),e.proof.passed?'#ffd889':'#ffa26b',e.proof.passed?29:8,.79,e.proof.passed);break;
+      case 'core': vfx.ring(lifted(.49),'#fff5c2',5.8,.9);vfx.burst(lifted(1.4),'#fddd95',22,1.05,true);break;
+      case 'blocked-unpuddle': vfx.ring(lifted(.15),'#ffd288',.65,.25);break;
     }
-  };
+  }
 
-  let hud: ReturnType<typeof renderHUD> | undefined;
-  const game = new Game({
-    onTrack(next) {
-      track = next;
-      course?.dispose();
-      course = new CourseView(track);
-      scene.add(course.group);
-      resetCamera = true;
+  let updateHud: ReturnType<typeof renderHUD> | undefined;
+  const hooks: WorldRendererHooks={
+    onLevel(next,dyn){
+      if(world && next.stageIndex===level?.stageIndex){resetCamera=true;return;}
+      world?.dispose();vfx.clear();level=next;
+      world=new WorldView(next,dyn,vfx,low);
+      scene.add(world.group);env.setLevel(next);resetCamera=true;
     },
-    onEvent(event) {
-      effects(event);
-      if (event.type === 'gate-scan' || event.type === 'gate-resolved') hud?.update(game.hudState, game.showPortraitGate);
-    },
-    onFrame(rider, time, dt, state: Readonly<GameHudState>) {
-      course?.update(rider, time, dt, state);
-      hero.group.position.copy(rider.position);
-      hero.group.rotation.y = Math.atan2(-rider.trackFrame.tangent.x, -rider.trackFrame.tangent.z) - rider.steer * 0.14;
-      hero.update(time, {
-        speed: state.screen === 'playing' ? rider.speed : 0, leanAngle: -rider.steer * 0.23 + rider.trackFrame.bankRad,
-        squashY: rider.squashY, phase: rider.phase, grounded: rider.grounded, boosting: rider.boosting,
-        nodes: Math.min(4, state.gatesCleared), nodeBits: state.busChargeBits,
-      }, rider.groundY);
-      if (rider.position.y < 0.85 && rider.speed > 4 && state.screen === 'playing') vfx.emitSpray(rider.position, rider.trackFrame.tangent, rider.speed, dt);
+    onEvent:spectacle,
+    onFrame(frame,t,dt,hud){
+      const { dynamic: d, player: snap } = frame;
+      const current=frame.level;
+      world?.update(d,t,dt);
+      const portrait=innerWidth/Math.max(innerHeight,1)<.9;
+      const isTitle=hud.screen==='title';
+      titleMix=isTitle?1:motion.matches?0:THREE.MathUtils.damp(titleMix,0,4.9,dt);
+      const mix=titleMix*titleMix*(3-2*titleMix);
+      const forwardX=-Math.sin(snap.camYaw),forwardZ=-Math.cos(snap.camYaw);
+      const approach = THREE.MathUtils.smoothstep(20-snap.z,3,11) * (1-THREE.MathUtils.smoothstep(snap.y,2.5,8.3));
+      const outlook = (current.theme==='foundry' ? 1 : current.theme==='windmill' ? .63 : 0) * approach;
+      const reach=(portrait?6.75:6.15)+Math.min(.82,snap.speed*.075)+outlook*1.25;
+      const above=Math.max(0,snap.y-snap.shadowY);
+      const eyeHeight=snap.form==='FLOW'?.43:.74;
+      const slamming=snap.slamming? .18:0;
+      anchor.set(snap.x,snap.y+eyeHeight,snap.z);
+      const nearBar = !isTitle && current.lowBars.some(b => Math.hypot(snap.x - b.x, snap.z - b.z) < 3.6);
+      desired.set(snap.x-forwardX*reach,snap.y+2.83-slamming+(nearBar?1.25:0),snap.z-forwardZ*reach);
+      desired.y=Math.max(desired.y,current.hazardY+1.05);
+      const routeRise = current.theme==='core' ? .64 : .25;
+
+      // Clip the chase arm against real geometry (particularly the Foundry chamber roof/walls).
+      ray.origin.copy(anchor);
+      ray.direction.subVectors(desired,anchor);
+      const length=ray.direction.length();ray.direction.divideScalar(length);
+      let max=length;
+      if(!isTitle)for(const b of current.solids){
+        const bounds=boxBounds(b,b.activeWhenLever?d.leverTilt[b.activeWhenLever]??0:0);
+        inflated.min.set(bounds.minX-.13,bounds.minY-.12,bounds.minZ-.13);
+        inflated.max.set(bounds.maxX+.13,bounds.maxY+.12,bounds.maxZ+.13);
+        if(inflated.containsPoint(anchor))continue;
+        if(ray.intersectBox(inflated,hit))max=Math.min(max,Math.max(.36,anchor.distanceTo(hit)-.075));
+      }
+      safeLength=resetCamera||max<safeLength?max:THREE.MathUtils.damp(safeLength,max,6.5,dt);
+      safe.copy(anchor).addScaledVector(ray.direction,safeLength);
+      const clipScale=Math.min(1,safeLength/Math.max(1,length));
+      const clipWeight=clipScale*clipScale;
+      const aimAhead=(1.6+snap.speed*.14)*clipScale;
+      const aimYUnclipped=snap.y+eyeHeight+.11+Math.min(.20,above*.1)+routeRise*approach+outlook*.93;
+      const aimY=THREE.MathUtils.lerp(snap.y+eyeHeight+.08,aimYUnclipped,clipWeight);
+      aim.set(snap.x+forwardX*aimAhead,aimY,snap.z+forwardZ*aimAhead);
+      trail.lerp(safe,resetCamera?1:1-Math.exp(-12*dt));
+      look.lerp(aim,resetCamera?1:1-Math.exp(-14*dt));
+      if (safeLength<length-.1) trail.copy(safe);
+
+      const θ=.27+(motion.matches?0:Math.sin(t*.25)*.105);
+      const ox=current.spawn[0],oy=snap.shadowY+.045,oz=current.spawn[2];
+      const radius=portrait?8.4:10.3;
+      orbit.set(ox+Math.sin(θ)*radius,oy+(portrait?3.99:3.35),oz+Math.cos(θ)*radius);
+      orbitLook.set(ox-(portrait?1.3:3.45),oy+.6,oz-(portrait?3.5:4.4));
+      eye.copy(trail).lerp(orbit,mix);
+      target.copy(look).lerp(orbitLook,mix);
+      const shake=motion.matches?0:(1-mix)*frame.trauma**2;
+      camera.position.set(eye.x+Math.sin(t*46)*shake*.20,eye.y+Math.sin(t*37)*shake*.18,eye.z+Math.sin(t*52)*shake*.085);
+      if(side&&!isTitle){camera.position.set(snap.x+2.65,snap.y+1.24,snap.z+1.65);target.copy(anchor);}
+      camera.lookAt(target);
+      const nextFov=THREE.MathUtils.lerp(portrait?58+outlook*4:49+snap.speed*.21+outlook*9,portrait?56:52,mix);
+      fov=resetCamera?nextFov:THREE.MathUtils.damp(fov,nextFov,6,dt);
+      if(Math.abs(camera.fov-fov)>.04){camera.fov=fov;camera.updateProjectionMatrix();}
+      resetCamera=false;
+
+      // Point PIP's portrait towards the actual camera even during the title orbit.
+      hero.update(t,dt,{...snap,y:isTitle?oy:snap.y,camYaw:Math.atan2(camera.position.x-snap.x,camera.position.z-snap.z)},current.accent);
+      if(!isTitle&&hud.screen==='playing'&&snap.grounded&&snap.speed>4.3){
+        drift+=dt;
+        if(drift> (snap.form==='FLOW'?.075:.14)){
+          drift=0; lastWake++;
+          const wake={x:snap.x-forwardX*.31,y:snap.y+.015,z:snap.z-forwardZ*.31};
+          if(snap.form==='FLOW')vfx.ring(wake,'#aaffee',.42,.29);
+          else if(lastWake%2===0)vfx.burst(wake,'#f8dfab',2,.21);
+        }
+      } else drift=0;
       vfx.update(dt);
-
-      const portrait = state.portraitFallback || innerHeight > innerWidth;
-      chaseCamera(rider, dt, state.portraitFallback);
-      // Wall-clock swoop: identical on a 144 Hz GPU and a slow software rasteriser.
-      if (state.screen === 'title') { titleMix = 1; swoopFrom = -1; }
-      else if (titleMix > 0) {
-        if (swoopFrom < 0) swoopFrom = time;
-        titleMix = Math.max(0, 1 - (time - swoopFrom) / 2.1);
-      }
-      if (titleMix > 0) orbitCamera(time, portrait);
-      const u = titleMix * titleMix * (3 - 2 * titleMix);
-      finalPos.copy(cleanCam).lerp(orbitPos, u);
-      finalPos.y += Math.sin(Math.PI * u) * 34;
-      finalLook.copy(look).lerp(orbitLook, u);
-      const shake = rider.trauma ** 2 * (1 - u);
-      camera.position.copy(finalPos);
-      camera.position.x += Math.sin(time * 44) * shake * 0.33;
-      camera.position.y += Math.cos(time * 36) * shake * 0.21;
-      camera.lookAt(finalLook);
-      camera.rotateZ((rider.trackFrame.bankRad * 0.43 + Math.sin(time * 33) * shake * 0.065) * (1 - u));
-      const fov = THREE.MathUtils.lerp(chaseFov, portrait ? 52 : 40, u);
-      if (Math.abs(camera.fov - fov) > 0.015) { camera.fov = fov; camera.updateProjectionMatrix(); }
-      if (sideCam && u === 0) {
-        camera.position.copy(rider.position).addScaledVector(rider.trackFrame.right, 2.6).addScaledVector(rider.trackFrame.tangent, 1.6).add(WORLD_UP);
-        camera.lookAt(rider.position.x, rider.position.y + 0.7, rider.position.z);
-        camera.fov = 40; camera.updateProjectionMatrix();
-      }
-      sky.position.copy(camera.position);
-      shadowCenter.copy(rider.position);
-      if (course && u > 0.5) shadowCenter.copy(course.coreBase);
-      followSun(shadowCenter);
+      env.update(t,dt,camera);
+      const twilight=current.theme==='core', sunset=current.theme==='foundry'||current.theme==='windmill';
+      const l=1-Math.exp(-2.8*dt);
+      targetCol.copy(twilight?coreSun:sunset?eveningSun:daySun);
+      sun.color.lerp(targetCol,l);sun.intensity=THREE.MathUtils.damp(sun.intensity,twilight?2.12:2.69,3,dt);
+      bounce.color.lerp(twilight?coreSky:daySky,l);
+      const sr=Math.round(anchor.dot(sunRight)/snapLength)*snapLength;
+      const su=Math.round(anchor.dot(sunUp)/snapLength)*snapLength;
+      sun.target.position.copy(sunRight).multiplyScalar(sr).addScaledVector(sunUp,su).addScaledVector(SUN_DIR,anchor.dot(SUN_DIR));
+      sun.position.copy(sun.target.position).addScaledVector(SUN_DIR,67);
+      sun.target.updateMatrixWorld();
+      updateHud?.(hud,t);
     },
-  });
-  if (import.meta.env.DEV || navigator.webdriver || new URLSearchParams(location.search).get('qa') === '1') window.__GAME_QA__ = game.qa;
-  hud = renderHUD(document.getElementById('hud')!, game);
-  const resize = () => {
-    game.resize();
-    camera.aspect = innerWidth / innerHeight;
-    camera.updateProjectionMatrix();
-    // Bound physical pixels so post-processing stays silky on dense mobile screens.
-    const ratio = Math.min(devicePixelRatio || 1, tier === 'low' ? 0.85 : 1.5, Math.sqrt((coarse ? 1_500_000 : 2_100_000) / (innerWidth * innerHeight)));
-    renderer.setPixelRatio(ratio);
-    renderer.setSize(innerWidth, innerHeight, false);
-    composer.setPixelRatio(ratio);
-    composer.setSize(innerWidth, innerHeight);
-    impactPass.uniforms.uAspect.value = innerWidth / Math.max(1, innerHeight);
-    hud?.update(game.hudState, game.showPortraitGate);
   };
-  addEventListener('resize', resize);
+  const game=new Game(hooks);
+  if(qa)window.__GAME_QA__=game.qa;
+  updateHud=renderHUD(hudRoot,game);
+
+  let drag: {id:number;x:number} | undefined;
+  canvas.addEventListener('pointerdown',e=>{
+    if(drag||e.button!==0||game.hudState.screen!=='playing')return;
+    drag={id:e.pointerId,x:e.clientX};canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove',e=>{
+    if(drag?.id!==e.pointerId)return;
+    game.adjustCamera(-(e.clientX-drag.x)*.008);drag.x=e.clientX;
+  });
+  function cancelDrag(e: PointerEvent){if(drag?.id===e.pointerId)drag=undefined;}
+  canvas.addEventListener('lostpointercapture',cancelDrag);
+  canvas.addEventListener('pointerup',cancelDrag);
+  canvas.addEventListener('pointercancel',cancelDrag);
+  const resize=()=>{
+    game.resize();
+    const w=Math.max(1,innerWidth),h=Math.max(1,innerHeight);
+    camera.aspect=w/h;camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(devicePixelRatio||1,low?1:tier==='medium'?1.35:1.75,Math.sqrt((low?1_400_000:coarse?1_900_000:3_050_000)/(w*h))));
+    renderer.setSize(w,h,false);
+  };
+  addEventListener('resize',resize);
   resize();
-  const timer = new THREE.Timer();
-  timer.connect(document);
-  let nextHud = 0;
-  renderer.setAnimationLoop(() => {
-    timer.update();
-    const dt = Math.max(0, Math.min(timer.getDelta(), 0.1)), time = Math.max(0, timer.getElapsed());
-    game.update(dt, time);
-    sea.uniforms.uTime.value = time;
-    if (fx.shockS > 0 || fx.impactT > 0 || fx.washT > 0 || fx.chroma > 0 || fx.flash > 0) {
-      const u = impactPass.uniforms;
-      u.uTime.value = time;
-      const visibleTarget = setImpactTargetWorldPos(impactPass, fxTarget, camera);
-      if (fx.shockS > 0 && visibleTarget) {
-        fx.shockP = Math.min(1, fx.shockP + dt * 2.2);
-        u.uShockwaveProgress.value = fx.shockP;
-        u.uShockwaveStrength.value = fx.shockS;
-        if (fx.shockP >= 1) { fx.shockS = 0; fx.shockP = 0; u.uShockwaveStrength.value = 0; }
-      } else {
-        u.uShockwaveStrength.value = 0;
-        if (!visibleTarget) { fx.shockS = 0; fx.shockP = 0; }
-      }
-      if (fx.impactT > 0) {
-        fx.impactT = Math.max(0, fx.impactT - dt);
-        u.uImpactFrame.value = (fx.impactT / fx.impactDur) * 0.65;
-        u.uImpactMode.value = fx.impactMode;
-      } else u.uImpactFrame.value = 0;
-      if (fx.washT > 0) {
-        fx.washT = Math.max(0, fx.washT - dt);
-        u.uColorWash.value = (fx.washT / fx.washDur) * 0.34;
-      } else u.uColorWash.value = 0;
-      fx.chroma = Math.max(0, fx.chroma - dt * 0.055);
-      fx.flash = Math.max(0, fx.flash - dt * 2.2);
-      u.uChroma.value = fx.chroma;
-      u.uFlash.value = fx.flash;
-    } else resetImpactPostUniforms(impactPass);
-    composer.render(dt);
-    const now = performance.now();
-    if (now >= nextHud) {
-      hud?.update(game.hudState, game.showPortraitGate);
-      nextHud = now + 60;
-    }
-    if (!window.__READY) { game.setReady(); window.__READY = true; document.body.dataset.ready = '1'; }
+  const timer=new THREE.Timer();timer.connect(document);
+  renderer.setAnimationLoop(()=>{
+    timer.update();game.update(Math.min(.1,Math.max(0,timer.getDelta())),timer.getElapsed());
+    renderer.render(scene,camera);
+    if(!window.__READY){window.__READY=true;document.body.dataset.ready='1';game.setReady();}
   });
 }
-void boot().catch(error => {
+
+try {boot();} catch(error) {
   console.error(error);
-  const hud = document.getElementById('hud');
-  if (hud) { hud.className = 'panel'; hud.textContent = 'ETCH could not start. Check that WebGL 2 is enabled and reload.'; }
-});
+  const hud=document.getElementById('hud');
+  if(hud){hud.className='panel';hud.textContent='ETCH could not start. Check that WebGL 2 is enabled and reload.';}
+}

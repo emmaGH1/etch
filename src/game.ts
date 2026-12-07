@@ -1,149 +1,175 @@
-import { MathUtils, Vector3 } from 'three';
-import { isMuted, playMorph, playOrb, playSound, setMuted as muteAudio, unlockAudio, updateHoverHum } from './audio';
-import { GAP_END, GAP_START, HALF_WIDTH, HOVER_HEIGHT, MAX_LATERAL, RELAY_S, sampleSweeper, SiliconTrack, TRACK_LENGTH, type TrackSample } from './track';
-import { PHASES, type CircuitProofRecord, type GameHudState, type GateSpec, type PlayerPhase, type ProcessorMeta } from './types';
-import { courseGateCall, FEATURED_PROCESSORS, fetchBlockNumber, getRpcCut, hasFeaturedTruthTable, loadProcessor, relayBypassGate, setRpcCut as cutRpc, usesRelayXor, verifyCircuitGate, XLayerRpcOfflineError } from './xlayer/tapeout';
+import { Vector3 } from 'three';
+import { isMuted, playFormShift, playOrb, playSound, setMuted as muteAudio, unlockAudio } from './audio';
+import { LEVELS, createWorldState, getLevel } from './levels';
+import { FIXED_STEP, canUnpuddleAt, createPlayerSim, placePlayer, raycastShadowY, stepPhysics, type PhysicsEvent, type PlayerSim } from './physics';
+import { FORMS, PHASES, formToPhase, phaseToDefaultForm, type CircuitProofRecord, type GameHudState, type GateSpec, type LevelDef, type PlayerForm, type PlayerFrameSnapshot, type PlayerPhase, type ProcessorMeta, type WorldDynamicState } from './types';
+import { buildCourseGates, courseGateCall, FEATURED_PROCESSORS, fetchBlockNumber, getRpcCut, hasFeaturedTruthTable, loadProcessor, relayBypassGate, setRpcCut as cutRpc, usesRelayXor, verifyCircuitGate, XLayerRpcOfflineError } from './xlayer/tapeout';
 
-const FIXED_STEP = 1 / 120;
-const COYOTE = 0.13, BUFFER = 0.13;
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
-const PHASE_KEYS: Record<string, PlayerPhase> = { Digit1: 'SIGNAL', Digit2: 'GROUND', Digit3: 'CLOCK' };
-const touchOverride = new URLSearchParams(location.search).get('touch');
-const touchDevice = () => touchOverride === '1' || (touchOverride !== '0' && (matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0));
+const FORM_KEYS: Record<string, PlayerForm> = {
+  Digit1: 'SPARK', Digit2: 'DIE', KeyQ: 'DIE', Digit3: 'CLOCK', KeyE: 'CLOCK',
+  ShiftLeft: 'FLOW', ShiftRight: 'FLOW', Digit4: 'FLOW', KeyF: 'FLOW',
+};
+const ALTAR_RADIUS = 2.25, ALTAR_COOLDOWN = 900;
+const LATCHED_HINT = 'Latched circuit requires CLOCK (3) to execute step()!';
+const touchDevice = () => {
+  const override = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('touch');
+  return override === '1' || (override !== '0' && ((typeof matchMedia !== 'undefined' && matchMedia('(any-pointer: coarse)').matches) ||
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)));
+};
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'CIRCUIT UNVERIFIED';
+const isStage = (index: number) => Number.isInteger(index) && index >= 1 && index <= LEVELS.length;
+type Position = [number, number, number];
 
-export type WorldEvent = { position: Vector3; s: number } & (
-  { type: 'reset' | 'jump' | 'slam' | 'land' | 'relay' | 'core' | 'recover' }
-  | { type: 'phase'; phase: PlayerPhase }
-  | { type: 'orb'; id: number; points: number; combo: number }
-  | { type: 'boost'; source: 'pad' | 'ramp' | 'gate'; id: number }
-  | { type: 'sweeper'; id: number; phased: boolean }
+type LocalWorldEvent =
+  { type: 'reset' | 'jump' | 'slam' | 'land' | 'relay' | 'core' | 'recover' | 'blocked-unpuddle' | 'stage-clear' }
+  | { type: 'form'; form: PlayerForm; phase: PlayerPhase }
+  | { type: 'splash'; hazard: LevelDef['hazardType'] }
+  | { type: 'break' | 'lever' | 'spring'; id: string }
+  | { type: 'checkpoint'; index: number }
+  | { type: 'orb'; id: number; bitValue: 0 | 1; points: number; combo: number }
   | { type: 'gate-scan'; gate: Readonly<GateSpec>; inputHex: string }
-  | { type: 'gate-resolved'; gate: Readonly<GateSpec>; proof: CircuitProofRecord }
-);
+  | { type: 'gate-resolved'; gate: Readonly<GateSpec>; proof: CircuitProofRecord };
 
-export interface RiderFrame {
-  s: number; lateral: number; position: Vector3; trackFrame: TrackSample; groundY: number;
-  speed: number; steer: number; squashY: number; grounded: boolean; boosting: boolean; phase: PlayerPhase;
-  trauma: number; timeScale: number; simTime: number; relayCharged: boolean;
-  orbPositions: readonly Vector3[];
+export type WorldEvent = { position: Vector3; stageIndex: number } & LocalWorldEvent;
+
+export interface WorldFrame extends PlayerFrameSnapshot {
+  readonly position: Vector3;
+  readonly player: Readonly<PlayerFrameSnapshot>;
+  readonly level: LevelDef;
+  readonly dynamic: WorldDynamicState;
+  readonly simTime: number;
+  readonly trauma: number;
 }
+
+export type RiderFrame = WorldFrame;
+
 export interface WorldRendererHooks {
-  onTrack?(track: SiliconTrack): void;
-  /** Frame vectors are borrowed, valid until the next frame. Copy before storing. */
-  onFrame?(frame: Readonly<RiderFrame>, time: number, dt: number, hud: Readonly<GameHudState>): void;
+  onLevel?(level: LevelDef, dynamic: WorldDynamicState): void;
+  /** Vector and dynamic state are borrowed, read-only for the renderer; copy before storing a historic snapshot. */
+  onFrame?(frame: Readonly<WorldFrame>, time: number, dt: number, hud: Readonly<GameHudState>): void;
   onEvent?(event: WorldEvent): void;
 }
 
-export interface GameQA {
-  getState(): GameHudState & { s: number; lateral: number; speed: number; pos: [number, number, number]; ready: boolean; relayCharged: boolean };
+export interface HudControls {
   start(): void;
   selectProcessor(id: ProcessorMeta['id']): Promise<void>;
+  loadStage(index: number): void;
+  nextStage(): void;
+  setMoveInput(x: number, y: number): void;
+  setForm(form: PlayerForm): void;
   setPhase(phase: PlayerPhase): void;
-  teleportTo(s: number, lateral?: number): void;
-  teleportToGate(index: number, lateral?: number): void;
+  triggerJump(): void;
+  adjustCamera(dYaw: number): void;
+  setRpcCut(cut: boolean): void;
+  setMuted(muted: boolean): void;
+  allowPortrait(): void;
+  resetRun(): void;
+  resetStage(): void;
+  returnToTitle(): void;
+}
+
+export interface GameQA {
+  getState(): GameHudState & { pos: Position; speed: number; ready: boolean; player: PlayerFrameSnapshot; world: WorldDynamicState };
+  start(): void;
+  selectProcessor(id: ProcessorMeta['id']): Promise<void>;
+  loadStage(index: number): void;
+  nextStage(): void;
+  setForm(form: PlayerForm): void;
+  setPhase(phase: PlayerPhase): void;
+  teleportTo(x: number | Position, y?: number, z?: number): void;
+  teleportToGate(index: number): void;
   triggerGate(index: number): Promise<CircuitProofRecord>;
   setRpcCut(cut: boolean): void;
   resetRun(): void;
 }
 
-type PendingGate = { gate: GateSpec; callInput: string; work?: Promise<CircuitProofRecord> };
-type LocalWorldEvent<E = WorldEvent> = E extends WorldEvent ? Omit<E, 'position' | 's'> : never;
+type PendingGate = { gate: GateSpec; work?: Promise<CircuitProofRecord>; cut: boolean };
+type BitPickup = { stageIndex: number; bit: 0 | 1; points: number };
 
-export class Game {
+export class Game implements HudControls {
   readonly qa: GameQA;
   readonly position = new Vector3();
   private readonly keys = new Set<string>();
+  private readonly cooldown = new Map<PlayerForm, number>();
+  private readonly reducedMotion = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-reduced-motion: reduce)') : undefined;
   private state: GameHudState;
-  private track: SiliconTrack;
+  private currentLevel = getLevel(1);
+  private worlds = LEVELS.map(level => createWorldState(level.stageIndex));
+  private dynamic = this.worlds[0];
+  private sim: PlayerSim = createPlayerSim(this.currentLevel, this.dynamic);
+  private stageTimes = LEVELS.map(() => 0);
+  private bitPickups: BitPickup[] = [];
+  private scoreMultiplier = 1;
   private ready = false;
   private processorJob = 0;
   private portraitAllowed = false;
   private portraitGate = false;
   private touchX = 0;
   private touchY = 0;
-  private s = 0;
-  private lateral = 0;
-  private speed = 17;
-  private y = 0;
-  private vy = 0;
-  private grounded = true;
-  private slam = false;
-  private groundY = 0;
-  private coyote = 0;
-  private jumpBuffer = 0;
-  private simTime = 0;
-  private timeScale = 1;
+  private spaceHeld = false;
+  private jumpPressed = false;
+  private jumpReleased = false;
   private accumulator = 0;
-  private hitStop = 0;
-  private boostTime = 0;
-  private invulnerable = 0;
-  private squish = 1;
-  private steer = 0;
-  private trauma = 0;
-  private comboTime = 0;
-  private scoreMultiplier = 1;
-  private relayCharged = false;
-  private pending: PendingGate | null = null;
-  private bounce: { start: number; end: number; time: number } | null = null;
-  private readonly usedPads = new Set<number>();
-  private readonly checkedSweepers = new Set<number>();
   private nextWarmup = 0;
-  private orbPositions: Vector3[] = [];
-  private readonly orbHomes: Vector3[] = [];
-  private readonly orbTarget = new Vector3();
-  private frame: TrackSample;
-  private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  private comboTime = 0;
+  private trauma = 0;
+  private pending: PendingGate | null = null;
+  private bounce: { x0: number; y0: number; z0: number; x: number; y: number; z: number; elapsed: number } | null = null;
+  private retryInner = false;
+  private whisperOverride: { text: string; until: number } | null = null;
 
-  constructor(private readonly world: WorldRendererHooks = {}) {
-    const initial = { ...FEATURED_PROCESSORS[0] };
-    this.track = new SiliconTrack(initial);
-    this.frame = this.track.sample(0);
-    this.state = this.newState(initial, 'title');
-    this.resize();
-    this.installTrack();
-    this.bindInputs();
+  constructor(private readonly renderer: WorldRendererHooks = {}) {
+    this.state = this.newState({ ...FEATURED_PROCESSORS[0] }, 'title');
     this.qa = {
-      getState: this.getState, start: this.start, selectProcessor: this.selectProcessor, setPhase: this.setPhase,
-      teleportTo: this.teleportTo, teleportToGate: (i, lateral = 0) => {
-        const gate = this.track.gates[i - 1];
-        if (gate) this.teleportTo(gate.s - 2.8, lateral);
-      },
-      triggerGate: index => {
-        const gate = this.track.gates[index - 1];
-        if (!gate || this.state.screen !== 'playing') return Promise.reject(new Error('NO ACTIVE GATE'));
-        if (gate.passed && gate.lastProof) return Promise.resolve(gate.lastProof);
-        if (this.pending?.gate === gate && this.pending.work) return this.pending.work;
-        if (this.pending) return Promise.reject(new Error('VERIFICATION IN PROGRESS'));
-        if (index === 5 && this.state.gatesCleared < 4) return Promise.reject(new Error('CLEAR THE FOUR BUS GATES FIRST'));
-        if (Math.abs(this.s - gate.s) > 0.5) this.teleportTo(gate.s, this.lateral);
-        return this.attemptGate(gate);
-      },
-      setRpcCut: this.setRpcCut, resetRun: this.resetRun,
+      getState: this.getState, start: this.start, selectProcessor: this.selectProcessor, loadStage: this.loadStage,
+      nextStage: this.nextStage, setForm: this.setForm, setPhase: this.setPhase, teleportTo: this.teleportTo,
+      teleportToGate: this.teleportToGate, triggerGate: this.triggerGate, setRpcCut: this.setRpcCut, resetRun: this.resetRun,
     };
+    this.resize();
+    this.syncPlayer();
+    this.renderer.onLevel?.(this.currentLevel, this.dynamic);
+    if (typeof window !== 'undefined') {
+      this.bindInputs();
+      if (import.meta.env?.DEV || navigator.webdriver || new URLSearchParams(location.search).get('qa') === '1') {
+        (window as Window & { __GAME_QA__?: GameQA }).__GAME_QA__ = this.qa;
+      }
+    }
   }
 
   private newState(processor: ProcessorMeta, screen: GameHudState['screen']): GameHudState {
+    const level = getLevel(1);
     return {
-      screen, processor, featuredProcessors: FEATURED_PROCESSORS.map(p => ({ ...p })), loadingProcessor: false, processorError: '',
-      phase: 'SIGNAL', score: 0, combo: 0, maxCombo: 0, orbsCollected: 0, totalOrbs: this.track.orbs.length,
-      speedKmh: 0, progressPct: 0, elapsedSec: 0, gates: this.track.gates, gatesCleared: 0, busChargeBits: 0, latchStateHex: '0x',
-      blockNumber: null, consensusMode: 'OFFLINE', rpcCut: getRpcCut(), evaluating: false, lastProof: null, receipt: [], grade: 'B',
-      feedbackBanner: null, muted: isMuted(), airborne: false, portraitFallback: this.portraitAllowed && innerHeight > innerWidth, isTouch: touchDevice(),
+      screen, stageIndex: 1, stageTitle: level.title, stageSubtitle: level.subtitle, stageClearQuote: level.clearQuote,
+      stageProgress: LEVELS.map(l => ({ stageIndex: l.stageIndex, title: l.title, passed: false, orbsCollected: 0, totalOrbs: l.orbs.length, clearTimeSec: null })),
+      processor, featuredProcessors: FEATURED_PROCESSORS.map(p => ({ ...p })), loadingProcessor: false, processorError: '',
+      form: 'SPARK', phase: 'SIGNAL', score: 0, combo: 0, maxCombo: 0, orbsCollected: 0, totalOrbs: LEVELS.reduce((total, l) => total + l.orbs.length, 0),
+      stageOrbsCollected: 0, stageTotalOrbs: level.orbs.length, elapsedSec: 0, stageElapsedSec: 0,
+      gates: buildCourseGates(processor), gatesCleared: 0, busChargeBits: 0, latchStateHex: '0x', relayCharged: false,
+      nearAltar: false, blockNumber: null, consensusMode: 'OFFLINE', rpcCut: getRpcCut(), evaluating: false, lastProof: null,
+      receipt: [], grade: 'B', whisper: '', feedbackBanner: null, muted: isMuted(), airborne: false,
+      portraitFallback: this.portraitAllowed && typeof innerHeight !== 'undefined' && innerHeight > innerWidth, isTouch: touchDevice(),
     };
   }
+
   get hudState(): Readonly<GameHudState> { return this.state; }
   get showPortraitGate() { return this.portraitGate; }
+  get level(): LevelDef { return this.currentLevel; }
+  get worldState(): Readonly<WorldDynamicState> { return this.dynamic; }
+  get playerState(): PlayerFrameSnapshot { return this.snapshot(); }
+
   setReady() {
     if (this.ready) return;
     this.ready = true;
     if (!getRpcCut()) {
-      void this.selectProcessor(this.state.processor.id);
+      if (this.state.screen === 'title') void this.selectProcessor(this.state.processor.id);
       this.warmRpc();
     }
   }
-  getState = (): ReturnType<GameQA['getState']> => ({ ...structuredClone(this.state), s: this.s, lateral: this.lateral, speed: this.speed,
-    pos: this.position.toArray(), ready: this.ready, relayCharged: this.relayCharged });
+
+  getState = (): ReturnType<GameQA['getState']> => ({ ...structuredClone(this.state), pos: this.position.toArray(),
+    speed: Math.hypot(this.sim.vx, this.sim.vz), ready: this.ready, player: this.snapshot(), world: structuredClone(this.dynamic) });
 
   selectProcessor = async (id: ProcessorMeta['id']) => {
     if (this.state.screen !== 'title') return;
@@ -153,418 +179,541 @@ export class Game {
     try {
       const next = await loadProcessor(id);
       if (request !== this.processorJob || this.state.screen !== 'title') return;
-      const same = this.state.processor.id === next.id && this.state.processor.address.toLowerCase() === next.address.toLowerCase() &&
-        this.state.processor.name === next.name && this.state.processor.inputs === next.inputs && this.state.processor.latches === next.latches &&
-        this.state.processor.outputs === next.outputs && this.state.processor.gates === next.gates &&
-        (this.state.processor.circuit1Available !== false) === (next.circuit1Available !== false);
       this.state.processor = next;
       this.state.featuredProcessors = this.state.featuredProcessors.map(p => p.id === next.id ? next : p);
-      if (same) Object.assign(this.track.processor, next);
-      else {
-        this.track = new SiliconTrack(next);
-        this.state.gates = this.track.gates;
-        this.installTrack();
-      }
+      this.state.gates = buildCourseGates(next);
     } catch (error) {
       if (request === this.processorJob) this.state.processorError = messageOf(error);
     } finally {
       if (request === this.processorJob) this.state.loadingProcessor = false;
     }
   };
+
   start = () => {
     if (this.state.screen !== 'title' || this.state.loadingProcessor || this.portraitGate) return;
     unlockAudio();
     this.resetRun();
   };
-  resetRun = () => {
+
+  resetRun = () => { this.newRun('playing'); };
+
+  returnToTitle = () => { this.newRun('title'); };
+
+  private newRun(screen: GameHudState['screen']) {
     this.processorJob++;
-    this.pending = null;
-    const { processor, featuredProcessors } = this.state;
-    for (const gate of this.track.gates) { gate.passed = false; gate.blockedAt = 0; delete gate.lastProof; delete gate.relayBypass; }
-    for (const orb of this.track.orbs) orb.collected = false;
-    this.state = this.newState(processor, 'playing');
+    this.detachGate();
+    const { processor, featuredProcessors, blockNumber } = this.state;
+    this.state = this.newState(processor, screen);
     this.state.featuredProcessors = featuredProcessors;
-    this.usedPads.clear();
-    this.checkedSweepers.clear();
-    this.simTime = this.comboTime = 0;
+    this.state.blockNumber = blockNumber;
+    this.worlds = LEVELS.map(level => createWorldState(level.stageIndex));
+    this.stageTimes.fill(0);
+    this.bitPickups = [];
     this.scoreMultiplier = 1;
-    this.relayCharged = false;
-    this.orbPositions = this.orbHomes.map(p => p.clone());
-    this.place(0, 0);
+    this.enterStage(1, 'SPARK', screen);
     this.warmRpc();
+  }
+
+  loadStage = (index: number) => {
+    if (!isStage(index) || this.state.loadingProcessor || this.portraitGate) return;
+    if (index === this.state.stageIndex && this.state.screen === 'playing') return;
+    this.enterStage(index, this.sim.form, 'playing');
   };
-  returnToTitle = () => {
-    this.resetRun();
-    this.state.screen = 'title';
+
+  nextStage = () => {
+    if (this.state.screen !== 'stage-clear') return;
+    const next = Math.min(LEVELS.length, this.state.stageIndex + 1);
+    this.enterStage(next, 'SPARK', 'playing');
+  };
+
+  resetStage = () => {
+    if (this.state.screen !== 'playing' && this.state.screen !== 'stage-clear') return;
+    const index = this.state.stageIndex;
+    const refreshed = createWorldState(index);
+    refreshed.altarPassed = this.state.gates[index - 1].passed;
+    this.worlds[index - 1] = refreshed;
+    this.stageTimes[index - 1] = 0;
+    this.bitPickups = this.bitPickups.filter(p => {
+      if (p.stageIndex !== index) return true;
+      this.state.score -= p.points;
+      return false;
+    });
+    this.state.orbsCollected = this.bitPickups.length;
+    this.refreshBus();
+    this.enterStage(index, 'SPARK', 'playing');
+  };
+
+  private enterStage(index: number, form: PlayerForm, screen: GameHudState['screen']) {
+    this.detachGate();
+    this.currentLevel = getLevel(index);
+    this.dynamic = this.worlds[index - 1];
+    this.sim = createPlayerSim(this.currentLevel, this.dynamic, form);
+    this.accumulator = this.comboTime = this.trauma = 0;
+    this.bounce = this.whisperOverride = null;
+    this.retryInner = false;
+    this.cooldown.clear();
     this.clearInput();
-  };
+    const level = this.currentLevel, state = this.state;
+    Object.assign(state, {
+      screen, stageIndex: index, stageTitle: level.title, stageSubtitle: level.subtitle, stageClearQuote: level.clearQuote,
+      stageElapsedSec: this.stageTimes[index - 1], stageTotalOrbs: level.orbs.length,
+      stageOrbsCollected: this.dynamic.orbsCollected.filter(Boolean).length, nearAltar: false, combo: 0,
+      relayCharged: this.dynamic.relayCharged, feedbackBanner: null, lastProof: null, whisper: '',
+    });
+    state.stageProgress[index - 1].orbsCollected = state.stageOrbsCollected;
+    this.syncPlayer();
+    this.renderer.onLevel?.(level, this.dynamic);
+    this.emit({ type: 'reset' });
+  }
+
   resize = () => {
-    const portrait = innerHeight > innerWidth;
+    const portrait = typeof innerHeight !== 'undefined' && innerHeight > innerWidth;
     this.state.isTouch = touchDevice();
     this.portraitGate = portrait && (this.state.isTouch || innerWidth <= 640) && !this.portraitAllowed;
     this.state.portraitFallback = portrait && this.portraitAllowed;
     if (this.portraitGate) this.clearInput();
   };
+
   allowPortrait = () => { this.portraitAllowed = true; this.resize(); };
   setMuted = (value: boolean) => { muteAudio(value); this.state.muted = value; };
+
   setRpcCut = (cut: boolean) => {
     if (cut === getRpcCut()) return;
     cutRpc(cut);
     this.state.rpcCut = cut;
     this.state.blockNumber = null;
     this.state.consensusMode = 'OFFLINE';
-    if (cut) this.state.evaluating = false;
-    else {
+    if (cut) {
+      if (this.pending) this.pending.cut = true;
+      this.dynamic.evaluating = this.state.evaluating = false;
+      this.banner('RPC CUT · FAIL-CLOSED · X LAYER RPC OFFLINE · CIRCUIT UNVERIFIED', 'red', 4800);
+    } else {
       this.state.processorError = '';
+      this.state.feedbackBanner = this.state.lastProof?.error ? null : this.state.feedbackBanner;
+      if (this.state.lastProof?.error) this.state.lastProof = null;
       if (this.state.screen === 'title' && !this.state.processor.isLiveLoaded) void this.selectProcessor(this.state.processor.id);
       this.warmRpc();
     }
   };
+
   private warmRpc() {
     if (getRpcCut()) return;
-    this.nextWarmup = performance.now() + 5500;
+    this.nextWarmup = performance.now() + 6000;
     const run = this.state;
     void fetchBlockNumber().then(block => {
-      if (this.state === run && !getRpcCut() && (run.blockNumber ?? 0) <= block) {
-        run.blockNumber = block;
-        if (run.screen === 'title' && !run.loadingProcessor && !run.processor.isLiveLoaded && run.processorError) {
-          void this.selectProcessor(run.processor.id);
-        }
-      }
-    }, () => { if (this.state === run && run.blockNumber === null) this.nextWarmup = performance.now() + 1500; });
+      if (this.state === run && !getRpcCut() && (run.blockNumber ?? 0) <= block) run.blockNumber = block;
+    }, () => { if (this.state === run && run.blockNumber === null) this.nextWarmup = performance.now() + 2500; });
   }
+
   setMoveInput = (x: number, y: number) => {
-    this.touchX = MathUtils.clamp(x, -1, 1);
-    this.touchY = MathUtils.clamp(y, -1, 1);
-  };
-  setPhase = (phase: PlayerPhase) => {
-    if (this.state.screen !== 'playing' || this.portraitGate || !(phase in PHASES) || this.state.phase === phase) return;
-    this.state.phase = phase;
-    this.squish = phase === 'GROUND' ? 0.82 : 1.13;
-    playMorph(phase);
-    this.emit({ type: 'phase', phase });
-  };
-  triggerJump = () => {
-    if (this.state.screen !== 'playing' || this.portraitGate) return;
-    if (this.state.phase === 'GROUND' && !this.grounded && this.coyote <= 0) {
-      this.slam = true;
-      this.vy = -28;
-      this.jumpBuffer = 0;
-      this.squish = 1.18;
-      playSound('slam');
-      this.emit({ type: 'slam' });
-    } else this.jumpBuffer = BUFFER;
+    this.touchX = clamp(Number.isFinite(x) ? x : 0, -1, 1);
+    this.touchY = clamp(Number.isFinite(y) ? y : 0, -1, 1);
   };
 
-  private clearInput = () => { this.keys.clear(); this.setMoveInput(0, 0); };
+  setPhase = (phase: PlayerPhase) => { if (Object.hasOwn(PHASES, phase)) this.setForm(phaseToDefaultForm(phase)); };
+
+  setForm = (form: PlayerForm) => {
+    if ((this.state.screen !== 'playing' && this.state.screen !== 'stage-clear') || this.portraitGate ||
+      this.pending || !Object.hasOwn(FORMS, form) || this.sim.form === form) return;
+    if (this.sim.form === 'FLOW' && form !== 'FLOW' && !canUnpuddleAt(this.sim.x, this.sim.y, this.sim.z, this.currentLevel, this.dynamic)) {
+      this.physicsEvent({ type: 'blocked-unpuddle', position: this.position.toArray() });
+      return;
+    }
+    this.sim.form = form;
+    this.sim.slamming = false;
+    this.sim.squish = form === 'FLOW' ? .82 : 1.13;
+    this.formChanged(form, [this.sim.x, this.sim.y, this.sim.z]);
+  };
+
+  private formChanged(form: PlayerForm, position: Position) {
+    this.state.form = form;
+    this.state.phase = formToPhase(form);
+    this.retryInner = false;
+    if (this.whisperOverride?.text === LATCHED_HINT && form === 'CLOCK') this.whisperOverride = null;
+    playFormShift(form);
+    this.emit({ type: 'form', form, phase: this.state.phase }, position);
+  }
+
+  triggerJump = () => {
+    if (this.state.screen === 'playing' && !this.portraitGate && !this.pending && !this.bounce) this.jumpPressed = true;
+  };
+
+  adjustCamera = (dYaw: number) => {
+    if (Number.isFinite(dYaw)) {
+      const yaw = this.sim.camYaw + dYaw;
+      this.sim.camYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    }
+  };
+
+  private clearInput = () => {
+    this.keys.clear();
+    this.setMoveInput(0, 0);
+    this.jumpPressed = this.jumpReleased = this.spaceHeld = false;
+    this.sim.spaceHeld = false;
+  };
+
   private bindInputs() {
     window.addEventListener('blur', this.clearInput);
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { this.clearInput(); updateHoverHum(0, this.state.phase, false); }
-    });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.clearInput(); });
     window.addEventListener('pointerdown', unlockAudio, { passive: true });
     window.addEventListener('keydown', e => {
-      if (e.altKey || e.metaKey || e.ctrlKey || this.portraitGate || (e.target instanceof HTMLElement && e.target.closest('input,select,textarea,[contenteditable]'))) return;
+      if (e.altKey || e.metaKey || e.ctrlKey || this.portraitGate ||
+        (e.target instanceof HTMLElement && e.target.closest('input,select,textarea,[contenteditable]'))) return;
       if ((e.code === 'Space' || e.code === 'Enter') && e.target instanceof HTMLElement && e.target.closest('button,a,summary')) return;
-      if (e.code === 'Enter' && this.state.screen === 'title' && !e.repeat) { this.start(); return; }
+      if (e.code === 'Enter' && !e.repeat) {
+        if (this.state.screen === 'title') this.start();
+        else if (this.state.screen === 'stage-clear') this.nextStage();
+        return;
+      }
+      if (e.code === 'KeyR' && !e.repeat && (this.state.screen === 'playing' || this.state.screen === 'stage-clear')) {
+        e.preventDefault(); this.resetStage(); return;
+      }
       if (this.state.screen !== 'playing') return;
-      if (MOVE_KEYS.has(e.code)) { e.preventDefault(); this.keys.add(e.code); return; }
-      const phase = PHASE_KEYS[e.code];
-      if (e.code === 'Space' || e.code === 'KeyR' || phase) e.preventDefault();
+      if (MOVE_KEYS.has(e.code) || e.code === 'KeyJ' || e.code === 'KeyL') { e.preventDefault(); this.keys.add(e.code); return; }
+      const form = FORM_KEYS[e.code];
+      if (e.code === 'Space' || form) e.preventDefault();
       if (e.repeat) return;
-      if (e.code === 'Space') this.triggerJump();
-      else if (e.code === 'KeyR') this.resetRun();
-      else if (phase) this.setPhase(phase);
+      if (e.code === 'Space') { this.spaceHeld = true; this.triggerJump(); }
+      else if (form) this.setForm(form);
     });
-    window.addEventListener('keyup', e => this.keys.delete(e.code));
+    window.addEventListener('keyup', e => {
+      this.keys.delete(e.code);
+      if (e.code === 'Space' && this.spaceHeld) { this.spaceHeld = false; this.jumpReleased = true; }
+    });
   }
 
-  private installTrack() {
-    this.orbHomes.splice(0, this.orbHomes.length, ...this.track.orbs.map(o => this.track.surfacePoint(o.s, o.lateral, o.heightOffset)));
-    this.orbPositions = this.orbHomes.map(p => p.clone());
-    this.world.onTrack?.(this.track);
-    this.place(0, 0);
-  }
-  private place(s: number, lateral: number) {
-    this.s = MathUtils.clamp(s, 0, TRACK_LENGTH);
-    this.lateral = MathUtils.clamp(lateral, -HALF_WIDTH, HALF_WIDTH);
-    this.track.sample(this.s, this.frame);
-    this.grounded = !this.frame.inGap;
-    this.groundY = this.floorY();
-    this.y = this.groundY;
-    this.vy = this.hitStop = this.trauma = this.boostTime = this.accumulator = this.jumpBuffer = this.steer = this.invulnerable = this.coyote = 0;
-    this.speed = 17;
-    this.squish = this.timeScale = 1;
-    this.slam = false;
+  private teleportTo = (x: number | Position, y?: number, z?: number) => {
+    const pos = typeof x === 'number' ? [x, y ?? NaN, z ?? NaN] as Position : x;
+    if (this.state.screen !== 'playing' || this.pending || pos.length !== 3 || !pos.every(Number.isFinite)) return;
+    this.place(pos);
+  };
+
+  private teleportToGate = (index: number) => {
+    if (!isStage(index) || this.portraitGate || this.state.loadingProcessor) return;
+    if (this.state.stageIndex !== index || this.state.screen !== 'playing') this.loadStage(index);
+    if (this.pending) return;
+    const [x, y, z] = this.currentLevel.altar;
+    const floor = raycastShadowY(x, y + .1, z + 3.2, this.currentLevel, this.dynamic);
+    this.place([x, floor.y, z + 3.2]);
+  };
+
+  private triggerGate = (index: number): Promise<CircuitProofRecord> => {
+    if (!isStage(index) || this.portraitGate || this.state.loadingProcessor) return Promise.reject(new Error('NO ACTIVE GATE'));
+    const gate = this.state.gates[index - 1];
+    if (gate.passed && gate.lastProof && this.state.stageIndex === index && this.state.screen !== 'playing') return Promise.resolve(gate.lastProof);
+    if (this.state.stageIndex !== index || this.state.screen !== 'playing') this.loadStage(index);
+    if (gate.passed && gate.lastProof) return Promise.resolve(gate.lastProof);
+    if (this.pending?.gate === gate && this.pending.work) return this.pending.work;
+    if (this.pending) return Promise.reject(new Error('VERIFICATION IN PROGRESS'));
+    this.place(this.currentLevel.altar);
+    if (index === 5 && this.state.gatesCleared < 4) return Promise.reject(new Error(this.lockCore()));
+    return this.attemptGate(gate);
+  };
+
+  private place(position: readonly [number, number, number]) {
+    placePlayer(this.sim, this.currentLevel, this.dynamic, position);
     this.bounce = null;
+    this.accumulator = 0;
     this.clearInput();
-    this.syncPosition();
+    this.syncPlayer();
     this.emit({ type: 'reset' });
   }
-  private teleportTo = (s: number, lateral = 0) => {
-    if (this.state.screen === 'playing' && !this.pending && Number.isFinite(s) && Number.isFinite(lateral)) this.place(s, lateral);
-  };
-  private floorY() { return this.frame.pos.y + Math.tan(this.frame.bankRad) * this.lateral + HOVER_HEIGHT; }
-  private syncPosition() { this.position.copy(this.frame.pos).addScaledVector(this.frame.right, this.lateral); this.position.y = this.y; }
-  private emit(event: LocalWorldEvent) {
-    this.world.onEvent?.({ ...event, s: this.s, position: this.position.clone() } as WorldEvent);
+
+  private syncPlayer() {
+    this.position.set(this.sim.x, this.sim.y, this.sim.z);
+    this.state.form = this.sim.form;
+    this.state.phase = formToPhase(this.sim.form);
+    this.state.airborne = !this.sim.grounded;
+    const [x, y, z] = this.currentLevel.altar;
+    this.state.nearAltar = Math.hypot(this.sim.x - x, this.sim.z - z) < ALTAR_RADIUS && Math.abs(this.sim.y - y) < 1.8;
   }
-  private banner(text: string, tone: 'lime' | 'gold' | 'red', duration = 2600) {
+
+  private snapshot(): PlayerFrameSnapshot {
+    const { x, y, z, vx, vy, vz, yaw, camYaw, form, grounded, slamming, inUpdraft, squish, shadowY, shadowScale, respawnFlash } = this.sim;
+    return { x, y, z, vx, vy, vz, yaw, camYaw, form, phase: formToPhase(form), grounded, slamming, inUpdraft,
+      squashY: squish, shadowY, shadowScale, respawnFlash, speed: Math.hypot(vx, vz) };
+  }
+
+  private emit(event: LocalWorldEvent, position?: Position) {
+    if (!this.renderer.onEvent) return;
+    const p = position ? new Vector3(...position) : this.position.clone();
+    this.renderer.onEvent({ ...event, position: p, stageIndex: this.state.stageIndex });
+  }
+
+  private banner(text: string, tone: 'lime' | 'gold' | 'red', duration = 2500) {
     this.state.feedbackBanner = { text, tone, expiresAt: performance.now() + duration };
   }
-  private shake(amount: number) { this.trauma = Math.min(1, this.trauma + amount); }
+
+  private whisper(text: string, duration = 2400) {
+    this.state.whisper = text;
+    this.whisperOverride = { text, until: performance.now() + duration };
+  }
+
+  private physicsEvent = (event: PhysicsEvent) => {
+    switch (event.type) {
+      case 'form': this.formChanged(event.form, event.position); return;
+      case 'blocked-unpuddle': this.whisper('Not enough headroom. Stay in FLOW until you clear the bar.'); break;
+      case 'break':
+        this.trauma = Math.min(1, this.trauma + .35);
+        playSound(event.type); break;
+      case 'splash':
+        this.state.combo = this.comboTime = 0;
+        this.whisper(this.currentLevel.hazardType === 'lava' ? 'Back at the last checkpoint. Watch the lava!' : 'Back at the last checkpoint. Try the next jump.');
+        this.trauma = Math.min(1, this.trauma + .25);
+        playSound(event.type); break;
+      case 'slam':
+        this.trauma = Math.min(1, this.trauma + .15);
+        playSound(event.type); break;
+      default: playSound(event.type); break;
+    }
+    const { position, ...detail } = event;
+    this.emit(detail, position);
+  };
 
   update(delta: number, time: number) {
-    const dt = Math.max(0, Math.min(delta, 0.1));
-    if (this.state.feedbackBanner && this.state.feedbackBanner.expiresAt <= performance.now()) this.state.feedbackBanner = null;
+    const dt = Number.isFinite(delta) ? clamp(delta, 0, .1) : 0;
+    const now = performance.now();
+    if (this.state.feedbackBanner && this.state.feedbackBanner.expiresAt <= now) this.state.feedbackBanner = null;
     this.trauma = Math.max(0, this.trauma - dt * 1.85);
-    this.squish = MathUtils.damp(this.squish, 1, 10, dt);
     if (this.state.screen === 'playing' && !this.portraitGate) {
-      this.state.elapsedSec += dt;
-      this.comboTime = Math.max(0, this.comboTime - dt);
-      if (!this.comboTime) this.state.combo = 0;
-      this.invulnerable = Math.max(0, this.invulnerable - dt);
-      const targetScale = this.pending ? 0.18 : 1;
-      this.timeScale = MathUtils.damp(this.timeScale, targetScale, 23, dt);
-      if (this.hitStop > 0) this.hitStop = Math.max(0, this.hitStop - dt);
-      else {
-        this.accumulator += dt * (this.bounce ? 1 : this.timeScale);
-        while (this.accumulator >= FIXED_STEP && this.state.screen === 'playing' && this.hitStop === 0) {
-          this.accumulator -= FIXED_STEP;
-          this.tick(FIXED_STEP);
-        }
+      this.accumulator += dt;
+      while (this.accumulator + 1e-9 >= FIXED_STEP && this.state.screen === 'playing') {
+        this.accumulator -= FIXED_STEP;
+        this.tick(FIXED_STEP);
       }
-      const upcomingGate = this.track.gates.find(g => !g.passed && g.s >= this.s - 1);
-      if (upcomingGate && upcomingGate.s - this.s < 58 && !this.pending && performance.now() >= this.nextWarmup) this.warmRpc();
     }
-    if (this.ready && !getRpcCut() && this.state.blockNumber === null && performance.now() >= this.nextWarmup) this.warmRpc();
-    const playing = this.state.screen === 'playing';
-    this.state.speedKmh = playing && !this.bounce ? this.speed * this.timeScale * 3.6 : 0;
-    this.state.progressPct = this.s / TRACK_LENGTH * 100;
-    this.state.airborne = !this.grounded;
-    updateHoverHum(playing ? this.speed * this.timeScale : 0, this.state.phase, playing && !this.portraitGate && !document.hidden);
-    this.world.onFrame?.({ s: this.s, lateral: this.lateral, position: this.position, trackFrame: this.frame, groundY: this.groundY - HOVER_HEIGHT,
-      speed: this.speed, steer: this.steer, squashY: this.squish, grounded: this.grounded, boosting: this.boostTime > 0, phase: this.state.phase,
-      trauma: this.reducedMotion.matches ? 0 : this.trauma, timeScale: this.timeScale, simTime: this.simTime, relayCharged: this.relayCharged,
-      orbPositions: this.orbPositions }, time, dt, this.state);
+    if (this.ready && !getRpcCut() && !this.pending && now >= this.nextWarmup && (this.state.blockNumber === null || this.state.nearAltar)) this.warmRpc();
+    if (this.renderer.onFrame) {
+      const player = this.snapshot();
+      this.renderer.onFrame({ ...player, player, position: this.position, level: this.currentLevel, dynamic: this.dynamic,
+        simTime: this.dynamic.simTime, trauma: this.reducedMotion?.matches ? 0 : this.trauma }, time, dt, this.state);
+    }
   }
 
   private tick(dt: number) {
-    this.simTime += dt;
+    const state = this.state, sim = this.sim;
+    state.elapsedSec += dt;
+    state.stageElapsedSec = this.stageTimes[state.stageIndex - 1] += dt;
+    this.comboTime = Math.max(0, this.comboTime - dt);
+    if (!this.comboTime) state.combo = 0;
+    this.adjustCamera((Number(this.keys.has('KeyL')) - Number(this.keys.has('KeyJ'))) * dt * 1.95);
+    if (this.pending) return;
     if (this.bounce) {
-      const b = this.bounce;
-      b.time += dt;
-      const u = Math.min(1, b.time / 0.34);
-      this.s = MathUtils.lerp(b.start, b.end, 1 - (1 - u) ** 3);
-      this.track.sample(this.s, this.frame);
-      this.groundY = this.floorY();
-      this.y = MathUtils.damp(this.y, this.groundY, 15, dt) + Math.sin(u * Math.PI) * dt * 2.2;
-      if (u === 1) { this.bounce = null; this.y = this.groundY; this.grounded = true; }
-      this.syncPosition();
+      this.tickBounce(dt);
+      this.updateWhisper();
       return;
     }
-    const state = this.state, mode = state.phase, before = this.s;
     const held = (a: string, b: string) => Number(this.keys.has(a) || this.keys.has(b));
-    const x = MathUtils.clamp(this.touchX + held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft'), -1, 1);
-    const y = MathUtils.clamp(this.touchY + held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown'), -1, 1);
-    this.boostTime = Math.max(0, this.boostTime - dt);
-    const desiredSpeed = this.boostTime ? 44 : y < 0 ? MathUtils.lerp(17, 10, -y) : mode === 'CLOCK' ? 36 : MathUtils.lerp(17, 26, y);
-    this.speed = MathUtils.damp(this.speed, desiredSpeed, this.boostTime ? 9 : 6, dt);
-    const handling = this.grounded ? 11.6 : mode === 'SIGNAL' ? 11.3 : 8.3;
-    this.lateral = MathUtils.clamp(this.lateral + x * handling * dt, -MAX_LATERAL, MAX_LATERAL);
-    if (Math.abs(this.lateral) > HALF_WIDTH) this.lateral = MathUtils.damp(this.lateral, Math.sign(this.lateral) * (HALF_WIDTH - 0.7), 6.8, dt);
-    this.steer = MathUtils.damp(this.steer, x, 20, dt);
-    let nextS = Math.min(TRACK_LENGTH, this.s + this.speed * dt);
-    const gate = this.pending?.gate ?? this.track.gates.find(g => !g.passed && before <= g.s && nextS >= g.s);
-    if (gate) nextS = Math.min(nextS, gate.s + (this.pending ? 0.86 : 0));
-    this.s = nextS;
-    this.track.sample(this.s, this.frame);
-    this.groundY = this.floorY();
-    const onDeck = !this.frame.inGap && Math.abs(this.lateral) < HALF_WIDTH + 0.9;
-    this.coyote = this.grounded ? COYOTE : Math.max(0, this.coyote - dt);
-    if (this.jumpBuffer > 0 && this.coyote > 0) {
-      this.jumpBuffer = this.coyote = 0;
-      this.grounded = this.slam = false;
-      this.vy = mode === 'SIGNAL' ? 14.5 : 11;
-      this.squish = 1.16;
-      playSound('jump'); this.emit({ type: 'jump' });
-    }
-    this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
-    if (before < this.track.jumpArc.launchS && nextS >= this.track.jumpArc.launchS) {
-      // The full-width kicker carries even a braking rider across the 24 m void.
-      this.y = Math.max(this.y, this.groundY);
-      this.vy = this.y - this.groundY < 1 ? Math.max(8.4, this.vy) : Math.max(3.5, this.vy);
-      this.coyote = 0; this.grounded = this.slam = false;
-      this.boost('ramp', 0, 1.15);
-      this.speed = 44;
-    }
-    if (this.grounded && onDeck) { this.y = this.groundY; this.vy = 0; }
-    else {
-      this.grounded = false;
-      this.vy = Math.max(-36, this.vy - (this.slam ? 42 : mode === 'SIGNAL' ? 21 : 25) * dt);
-      this.y += this.vy * dt;
-      if (onDeck && this.vy < 0 && this.y <= this.groundY && this.y > this.groundY - 1.8) {
-        this.squish = this.slam ? 0.69 : Math.max(0.83, 1 + this.vy * 0.01);
-        if (this.slam) { this.hitStop = 0.025; this.shake(0.35); }
-        this.slam = false;
-        this.grounded = true; this.vy = 0; this.y = this.groundY;
-        this.emit({ type: 'land' });
-      }
-    }
-    if (this.y < -0.1) {
-      this.emit({ type: 'recover' });
-      this.place(this.s >= GAP_START - 3 && this.s <= GAP_END + 25 ? GAP_START - 14 : Math.max(0, this.s - 8), 0);
-      this.banner('BACK ON THE SKYWAY · THE KICKER LAUNCHES YOU', 'gold');
+    const x = clamp(this.touchX + held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft'), -1, 1);
+    const y = clamp(this.touchY + held('KeyW', 'ArrowUp') - held('KeyS', 'ArrowDown'), -1, 1);
+    stepPhysics(sim, this.currentLevel, this.dynamic, { x, y, spaceHeld: this.spaceHeld, jumpPressed: this.jumpPressed, jumpReleased: this.jumpReleased }, dt, this.physicsEvent);
+    this.jumpPressed = this.jumpReleased = false;
+    this.syncPlayer();
+    this.collectOrbs();
+    this.checkCheckpoint();
+    this.checkRelay();
+    this.updateWhisper();
+    const gate = state.gates[state.stageIndex - 1];
+    if (!state.nearAltar) { this.retryInner = false; return; }
+    if (gate.passed && gate.lastProof) {
+      // Replaying an already verified island can reach the clear screen without duplicating the receipt.
+      state.lastProof = gate.lastProof;
+      state.screen = gate.index === 5 ? 'victory' : 'stage-clear';
+      this.clearInput();
       return;
     }
-    this.syncPosition();
-    if (before < RELAY_S && this.s >= RELAY_S && this.y > this.frame.pos.y) {
-      this.relayCharged = true;
-      this.state.busChargeBits |= 2;
-      this.banner('TAPERELAY CHARGED · BUS BIT A = 1', 'lime');
-      this.emit({ type: 'relay' });
-    }
-    this.collectOrbs(dt);
-    this.checkProps(before);
-    if (gate && !this.pending && this.s >= gate.s && performance.now() >= gate.blockedAt) {
-      if (gate.index === 5 && state.gatesCleared < 4) {
-        this.banner('CLEAR THE FOUR BUS GATES FIRST', 'gold');
-        const missed = this.track.gates.find(g => !g.passed);
-        if (missed) this.place(missed.s - 12, 0);
-      } else void this.attemptGate(gate).catch(() => {});
-    }
-    if (this.s >= TRACK_LENGTH && this.state.gatesCleared === 5) {
-      state.screen = 'victory';
-      state.grade = state.orbsCollected >= 32 && state.maxCombo >= 6 ? 'S' : state.orbsCollected >= 15 || state.maxCombo >= 4 ? 'A' : 'B';
-      playSound('core');
-      this.emit({ type: 'core' });
-    }
+    const [ax, , az] = this.currentLevel.altar;
+    if (this.retryInner && Math.hypot(sim.x - ax, sim.z - az) >= 2) return;
+    if ((this.cooldown.get(sim.form) ?? 0) > performance.now()) return;
+    if (state.stageIndex === 5 && state.gatesCleared < 4) { this.lockCore(); return; }
+    void this.attemptGate(gate).catch(() => { /* Local form / cooldown guards are not failed RPC proofs. */ });
   }
 
-  private boost(source: 'pad' | 'ramp' | 'gate', id: number, time: number) {
-    this.boostTime = Math.max(this.boostTime, time);
-    this.shake(source === 'ramp' ? 0.39 : 0.2);
-    if (source !== 'gate') playSound('boost');
-    this.emit({ type: 'boost', source, id });
-  }
-  private checkProps(before: number) {
-    for (const pad of this.track.boosts) {
-      if (this.usedPads.has(pad.id) || !this.grounded || Math.abs(this.s - pad.s) > pad.length / 2 || Math.abs(this.lateral - pad.lateral) > (pad.id === 1 ? 2.7 : 1.4)) continue;
-      this.usedPads.add(pad.id);
-      this.boost('pad', pad.id, 0.92);
-      this.banner('TURBO PAD · 44 M/S', 'gold', 1000);
-    }
-    for (const item of this.track.sweepers) {
-      if (this.checkedSweepers.has(item.id) || before > item.s || this.s < item.s) continue;
-      this.checkedSweepers.add(item.id);
-      const beam = sampleSweeper(item, this.simTime);
-      const beamY = this.frame.pos.y + beam.height;
-      if (Math.abs(this.lateral - beam.lateral) > beam.halfSpan || Math.abs(this.y + 0.6 - beamY) > 0.84 || this.invulnerable > 0) continue;
-      if (this.state.phase === 'CLOCK') {
-        this.state.score += 250 * this.scoreMultiplier;
-        this.banner('+250 · PHASE DASH!', 'lime');
-        playSound('phaseDash');
-        this.emit({ type: 'sweeper', id: item.id, phased: true });
-      } else {
-        this.state.combo = Math.max(1, this.state.combo - 2);
-        this.comboTime = Math.max(this.comboTime, 0.8);
-        this.invulnerable = 0.8;
-        this.speed *= 0.72;
-        this.vy = Math.max(3.1, this.vy);
-        this.grounded = false;
-        this.shake(0.48);
-        this.banner('CLOCK PULSE HIT · JUMP OR SWITCH TO CLOCK (3)', 'red');
-        playSound('laserHit');
-        this.emit({ type: 'sweeper', id: item.id, phased: false });
-      }
-    }
-  }
-  private collectOrbs(dt: number) {
-    const state = this.state;
-    const magnet = state.phase === 'GROUND';
-    this.orbTarget.copy(this.position);
-    this.orbTarget.y += 0.5;
-    for (const orb of this.track.orbs) {
-      if (orb.collected || Math.abs(orb.s - this.s) > 12) continue;
-      const p = this.orbPositions[orb.id], home = this.orbHomes[orb.id];
-      const distanceSq = p.distanceToSquared(this.orbTarget);
-      if (magnet && distanceSq < 4.8 ** 2) p.lerp(this.orbTarget, 1 - Math.exp(-16 * dt));
-      else p.lerp(home, 1 - Math.exp(-8 * dt));
-      if (p.distanceToSquared(this.orbTarget) > 1.0 ** 2) continue;
-      orb.collected = true;
+  private collectOrbs() {
+    const sim = this.sim, state = this.state, level = this.currentLevel;
+    for (const orb of level.orbs) {
+      if (this.dynamic.orbsCollected[orb.id] || Math.hypot(orb.x - sim.x, orb.y - (sim.y + FORMS[sim.form].height * .5), orb.z - sim.z) > .95) continue;
+      const sealed = level.breakables.some(b => !this.dynamic.breakablesBroken[b.id] && Math.abs(orb.x - b.x) < b.w / 2 &&
+        Math.abs(orb.y - b.y) < b.h / 2 && Math.abs(orb.z - b.z) < b.d / 2);
+      if (sealed) continue;
+      this.dynamic.orbsCollected[orb.id] = true;
       state.orbsCollected++;
-      state.busChargeBits = ((state.busChargeBits << 1) | orb.bitValue) & 15;
+      state.stageOrbsCollected++;
+      state.stageProgress[level.stageIndex - 1].orbsCollected = state.stageOrbsCollected;
       state.combo = Math.min(8, state.combo + 1);
       state.maxCombo = Math.max(state.maxCombo, state.combo);
       this.comboTime = 3;
       const points = 50 * state.combo * this.scoreMultiplier;
       state.score += points;
+      this.bitPickups.push({ stageIndex: state.stageIndex, bit: orb.bitValue, points });
+      this.refreshBus();
       playOrb(state.combo);
-      this.emit({ type: 'orb', id: orb.id, points, combo: state.combo });
+      this.emit({ type: 'orb', id: orb.id, bitValue: orb.bitValue, points, combo: state.combo }, [orb.x, orb.y, orb.z]);
     }
   }
 
+  private refreshBus() {
+    this.state.busChargeBits = this.bitPickups.reduce((bus, pickup) => ((bus << 1) | pickup.bit) & 15, 0) |
+      (this.worlds[2].relayCharged ? 2 : 0);
+  }
+
+  private checkCheckpoint() {
+    const player = this.sim;
+    if (!player.grounded) return;
+    this.currentLevel.checkpoints.forEach((cp, index) => {
+      if (Math.hypot(player.x - cp[0], player.z - cp[2]) > 2.2 || Math.abs(player.y - cp[1]) > .64 || player.checkpoint.every((n, i) => n === cp[i])) return;
+      player.checkpoint = [...cp];
+      this.emit({ type: 'checkpoint', index }, cp);
+    });
+  }
+
+  private checkRelay() {
+    const sim = this.sim;
+    if (this.dynamic.relayCharged || sim.form !== 'CLOCK' || !sim.inUpdraft) return;
+    for (const ring of this.currentLevel.relayRings) {
+      if (Math.hypot(sim.x - ring.x, sim.z - ring.z) > ring.radius || Math.abs(sim.y + FORMS.CLOCK.height / 2 - ring.y) > .8) continue;
+      this.dynamic.relayCharged = this.state.relayCharged = true;
+      this.refreshBus();
+      this.banner('TAPE RELAY CHARGED · BUS BIT A = 1', 'lime');
+      playSound('relay');
+      this.emit({ type: 'relay' }, [ring.x, ring.y, ring.z]);
+      break;
+    }
+  }
+
+  private updateWhisper() {
+    if (this.whisperOverride && this.whisperOverride.until > performance.now()) { this.state.whisper = this.whisperOverride.text; return; }
+    this.whisperOverride = null;
+    const sim = this.sim, dyn = this.dynamic;
+    let closest = Infinity, hint = '';
+    for (const zone of this.currentLevel.whispers) {
+      if (zone.hideWhenForm === sim.form || (zone.hideWhenLever && dyn.leversFlipped[zone.hideWhenLever]) ||
+        (zone.hideWhenBroken && dyn.breakablesBroken[zone.hideWhenBroken])) continue;
+      const distance = Math.hypot(sim.x - zone.x, sim.y - zone.y, sim.z - zone.z);
+      if (distance < zone.radius && distance < closest) { closest = distance; hint = zone.text; }
+    }
+    this.state.whisper = hint;
+  }
+
+  private lockCore() {
+    const text = `Clear Islands 1–4 first (${this.state.gatesCleared}/4 awake) to unlock Fab X Core!`;
+    this.cooldown.set(this.sim.form, performance.now() + ALTAR_COOLDOWN);
+    this.whisper(text, 3800);
+    this.beginBounce();
+    return text;
+  }
+
+  private beginBounce() {
+    const [ax, ay, az] = this.currentLevel.altar, sim = this.sim;
+    const dx = sim.x - ax, dz = sim.z - az, distance = Math.hypot(dx, dz);
+    const x = ax + (distance > .15 ? dx / distance * 2.2 : 0);
+    const z = az + (distance > .15 ? dz / distance * 2.2 : 2.2);
+    const cast = raycastShadowY(x, ay + .2, z, this.currentLevel, this.dynamic);
+    this.bounce = { x0: sim.x, y0: sim.y, z0: sim.z, x, y: cast.y > ay - .22 ? cast.y : ay, z, elapsed: 0 };
+    this.retryInner = true;
+    sim.vx = sim.vy = sim.vz = sim.jumpBuffer = sim.coyote = 0;
+    sim.slamming = sim.inUpdraft = sim.grounded = false;
+    sim.groundObjId = sim.lastMovingPos = null;
+  }
+
+  private tickBounce(dt: number) {
+    const b = this.bounce!, sim = this.sim;
+    b.elapsed += dt;
+    const u = clamp(b.elapsed / .34, 0, 1), ease = 1 - (1 - u) ** 3;
+    sim.x = b.x0 + (b.x - b.x0) * ease;
+    sim.y = b.y0 + (b.y - b.y0) * ease + Math.sin(Math.PI * u) * .31;
+    sim.z = b.z0 + (b.z - b.z0) * ease;
+    if (u >= 1) {
+      placePlayer(sim, this.currentLevel, this.dynamic, [b.x, b.y, b.z]);
+      this.bounce = null;
+    } else {
+      const cast = raycastShadowY(sim.x, sim.y, sim.z, this.currentLevel, this.dynamic);
+      sim.shadowY = cast.y; sim.shadowScale = cast.scale;
+    }
+    this.syncPlayer();
+  }
+
+  private detachGate() {
+    this.pending = null;
+    this.state.evaluating = this.dynamic.evaluating = false;
+  }
+
   private attemptGate(gate: GateSpec): Promise<CircuitProofRecord> {
-    const state = this.state, started = performance.now();
-    const phase = state.phase;
-    const bypassPhase = gate.method === 'step' ? 'GROUND' : 'CLOCK';
-    const bypass = gate.index === 3 && gate.relayBypass && phase === bypassPhase;
+    const state = this.state, dyn = this.dynamic, started = performance.now(), form = this.sim.form;
+    if ((this.cooldown.get(form) ?? 0) > started) return Promise.reject(new Error('ALTAR COOLDOWN'));
+    this.cooldown.set(form, started + ALTAR_COOLDOWN);
+    if (gate.index === 3 && gate.method === 'step' && form !== 'CLOCK') {
+      this.whisper(LATCHED_HINT, 3600);
+      this.banner(LATCHED_HINT, 'gold', 3600);
+      this.beginBounce();
+      return Promise.reject(new Error(LATCHED_HINT));
+    }
+    const bypass = gate.index === 3 && gate.relayBypass && form === 'CLOCK';
     const target = bypass ? relayBypassGate(gate) : gate;
     const call = bypass ? { inputHex: '0x02', multiplier: 1, stateHex: undefined } :
-      courseGateCall(gate, state.processor, phase, state.busChargeBits, state.latchStateHex, this.relayCharged);
-    const pending: PendingGate = { gate, callInput: call?.inputHex ?? '0x' };
-    const lane = gate.lanes.reduce((a, b) => Math.abs(a.offset - this.lateral) <= Math.abs(b.offset - this.lateral) ? a : b);
-    const matchedPhase = lane.phase === phase || (gate.index === 4 && lane.phase === 'SIGNAL' && phase === 'CLOCK');
-    const styleBonus = !bypass && gate.index < 5 && lane.isCorrect && matchedPhase && Math.abs(this.lateral - lane.offset) <= lane.width * 0.5;
-    const apply = (proof: CircuitProofRecord) => {
-      if (this.pending !== pending || this.state !== state) return proof;
-      this.pending = null;
-      state.evaluating = false;
-      gate.lastProof = state.lastProof = proof;
+      courseGateCall(gate, state.processor, formToPhase(form), state.busChargeBits, state.latchStateHex, dyn.relayCharged);
+    if (!call) return Promise.reject(new Error('NO CIRCUIT CALL FOR THIS FORM'));
+
+    const pending: PendingGate = { gate, cut: getRpcCut() };
+    this.pending = pending;
+    const live = !pending.cut;
+    state.evaluating = dyn.evaluating = live;
+    if (live) this.emit({ type: 'gate-scan', gate: target, inputHex: call.inputHex }, this.currentLevel.altar);
+    const failProof = (error: unknown): CircuitProofRecord => ({
+      gateIndex: target.index, zoneName: target.name, gateLabel: target.title, method: target.method,
+      processor: target.processor, processorName: target.processorName, circuitId: target.circuitId, inputHex: call.inputHex, stateHex: call.stateHex,
+      outputHex: '', passed: false, multiplier: 1, blockNumber: 0, latencyMs: Math.round(performance.now() - started), consensus: 'OFFLINE',
+      rpcUrls: [], error: messageOf(error), timestamp: Date.now(),
+    });
+    const apply = (result: CircuitProofRecord) => {
+      if (this.pending !== pending || this.state !== state || this.dynamic !== dyn) return result;
+      const proof = pending.cut && !result.error ? failProof(new XLayerRpcOfflineError()) : result;
+      this.detachGate();
+      state.lastProof = gate.lastProof = proof;
       if (!proof.error) {
-        state.receipt.push(proof);
+        // Record real zero outputs as well: a zero can still advance the live chip's latch.
+        state.receipt = [...state.receipt, proof];
         state.blockNumber = proof.blockNumber;
         state.consensusMode = proof.consensus;
         if (proof.nextStateHex !== undefined) state.latchStateHex = proof.nextStateHex;
-      } else if (proof.consensus === 'OFFLINE') state.consensusMode = 'OFFLINE';
+      } else state.consensusMode = 'OFFLINE';
       if (proof.passed) {
-        gate.passed = true;
-        state.gatesCleared++;
+        gate.passed = dyn.altarPassed = true;
+        state.gatesCleared = state.gates.filter(g => g.passed).length;
+        const progress = state.stageProgress[gate.index - 1];
+        progress.passed = true;
+        progress.clearTimeSec = state.stageElapsedSec;
         this.scoreMultiplier = Math.max(this.scoreMultiplier, proof.multiplier);
-        state.score += 500 * this.scoreMultiplier * (styleBonus ? 2 : 1);
-        this.hitStop = 0.05;
-        this.shake(gate.index === 5 ? 0.64 : 0.48);
-        this.boost('gate', gate.index, 0.55);
+        state.score += 500 * this.scoreMultiplier;
+        state.grade = state.orbsCollected >= 20 && state.maxCombo >= 4 ? 'S' : state.orbsCollected >= 12 || state.maxCombo >= 4 ? 'A' : 'B';
+        this.trauma = Math.min(1, this.trauma + (gate.index === 5 ? .65 : .44));
         this.banner(gate.index === 5 ? `CORE AWAKE · ${proof.outputHex} · ${proof.consensus}` :
-          `${proof.inputHex} → ${proof.outputHex} FLIPPED! · ${bypass ? 'XOR BYPASS · ' : ''}${proof.consensus}${proof.multiplier > 1 ? ' · ×3 SCORE' : styleBonus ? ' · PERFECT LINE ×2' : ''}`, 'lime');
+          `${proof.inputHex} → ${proof.outputHex} · ${bypass ? 'XOR BYPASS · ' : ''}${proof.consensus}${proof.multiplier > 1 ? ` · ×${proof.multiplier} SCORE` : ''}`, 'lime', 4800);
+        state.screen = gate.index === 5 ? 'victory' : 'stage-clear';
+        this.clearInput();
         playSound('unlock');
+        this.emit({ type: 'gate-resolved', gate, proof }, this.currentLevel.altar);
+        const type = gate.index === 5 ? 'core' : 'stage-clear';
+        playSound(type === 'stage-clear' ? 'stageClear' : 'core');
+        this.emit({ type }, this.currentLevel.altar);
       } else {
-        const end = gate.s - 7;
-        gate.blockedAt = performance.now() + 270;
-        this.bounce = { start: this.s, end, time: 0 };
-        this.speed = 12;
-        this.slam = false; this.vy = 0;
-        this.shake(0.46);
+        gate.blockedAt = started + ALTAR_COOLDOWN;
+        this.beginBounce();
+        this.trauma = Math.min(1, this.trauma + .22);
         if (!proof.error && gate.index === 3 && !usesRelayXor(state.processor) && !hasFeaturedTruthTable(state.processor) &&
           state.receipt.filter(r => r.gateIndex === 3 && !r.passed && r.processor === gate.processor).length >= 3) gate.relayBypass = true;
-        const hint = gate.relayBypass ? `${bypassPhase} (${PHASES[bypassPhase].key}) FOR VERIFIED XOR BYPASS` : proof.hint;
-        this.banner(proof.error ?? `${proof.outputHex} · LOCKED${hint ? ` · ${hint}` : ''}`, 'red', 3700);
+        const hint = gate.relayBypass ? 'CLOCK (3) FOR VERIFIED XOR BYPASS' : proof.hint;
+        const message = proof.error ? (pending.cut ? `RPC CUT · FAIL-CLOSED · ${proof.error}` : `FAIL-CLOSED · ${proof.error}`) :
+          `${proof.outputHex} · LOCKED${hint ? ` · ${hint}` : ''}`;
+        this.banner(message, 'red', 4300);
+        if (hint && !proof.error) this.whisper(hint, 4000);
         playSound('fail');
+        this.emit({ type: 'gate-resolved', gate, proof }, this.currentLevel.altar);
       }
-      this.emit({ type: 'gate-resolved', gate, proof });
       return proof;
     };
-    this.pending = pending;
-    const live = !getRpcCut() && !!call;
-    state.evaluating = live;
-    if (live) this.emit({ type: 'gate-scan', gate: target, inputHex: pending.callInput });
-    const task = getRpcCut() ? Promise.reject(new XLayerRpcOfflineError()) : call ? verifyCircuitGate(target, call) : Promise.reject(new Error('NEEDS CLOCK (3) · NO STEP CALL'));
-    pending.work = task.then(apply, error => apply({
-      gateIndex: target.index, zoneName: target.name, gateLabel: target.title, method: target.method,
-      processor: target.processor, processorName: target.processorName, circuitId: target.circuitId, inputHex: pending.callInput, stateHex: call?.stateHex,
-      outputHex: '', passed: false, multiplier: 1, blockNumber: 0, latencyMs: Math.round(performance.now() - started), consensus: 'OFFLINE',
-      rpcUrls: [], error: messageOf(error), timestamp: Date.now(),
-    }));
+    const task = live ? verifyCircuitGate(target, call) : Promise.reject(new XLayerRpcOfflineError());
+    pending.work = task.then(apply, error => apply(failProof(error)));
     return pending.work;
   }
 }
