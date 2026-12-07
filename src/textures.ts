@@ -641,3 +641,173 @@ export function sandTex(): THREE.CanvasTexture {
   grain(ctx, W, W, 18, 2);
   return toTex(c);
 }
+
+/* ───────────────────────── ETCH v2 · Phase 2 PBR surface kit ───────────────────────── */
+
+/** Warm sunlit travertine paving: soft banded veins, pores and cut slab joints. Tileable, 1 tile ≈ 9 m. */
+export function travertineTex(): THREE.CanvasTexture {
+  const W = 512;
+  const [c, ctx] = cnv(W, W);
+  const r = rng(77);
+  ctx.fillStyle = '#e8d6b6';
+  ctx.fillRect(0, 0, W, W);
+  for (let i = 0; i < 70; i++) wrapBlob(ctx, W, W, r() * W, r() * W, 24 + r() * 120, r() < 0.5 ? `rgba(196,160,112,${0.05 + r() * 0.07})` : `rgba(255,246,226,${0.06 + r() * 0.09})`);
+  // banded sedimentary veins running along the deck
+  for (let i = 0; i < 26; i++) {
+    const x = r() * W, wv = 1 + r() * 4;
+    ctx.fillStyle = r() < 0.6 ? `rgba(170,128,82,${0.06 + r() * 0.1})` : `rgba(255,250,236,${0.12 + r() * 0.14})`;
+    for (let y = 0; y < W; y += 4) ctx.fillRect(x + Math.sin(y * 0.02 + i) * 5, y, wv, 4);
+  }
+  // travertine pores
+  for (let i = 0; i < 520; i++) {
+    const x = r() * W, y = r() * W, l = 2 + r() * 9;
+    ctx.fillStyle = `rgba(128,94,60,${0.22 + r() * 0.3})`;
+    ctx.fillRect(x, y, 1.3, l);
+  }
+  // slab joints (3 slabs across, 2 along)
+  ctx.fillStyle = 'rgba(120,88,58,0.55)';
+  for (const p of [0, W / 3, (2 * W) / 3]) ctx.fillRect(p, 0, 2, W);
+  for (const p of [0, W / 2]) ctx.fillRect(0, p, W, 2);
+  ctx.fillStyle = 'rgba(255,248,232,0.6)';
+  for (const p of [0, W / 3, (2 * W) / 3]) ctx.fillRect(p + 2, 0, 1, W);
+  for (const p of [0, W / 2]) ctx.fillRect(0, p + 2, W, 1);
+  grain(ctx, W, W, 12, 78);
+  return toTex(c);
+}
+
+/** Directional brushed-metal albedo (copper / gold / steel). Streaks run along +v. */
+export function brushedTex(dark: string, mid: string, light: string, seed = 3): THREE.CanvasTexture {
+  const W = 256;
+  const [c, ctx] = cnv(W, W);
+  const r = rng(seed);
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, dark); g.addColorStop(0.45, mid); g.addColorStop(0.7, light); g.addColorStop(1, mid);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, W);
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = r() < 0.5 ? `rgba(255,255,255,${0.04 + r() * 0.1})` : `rgba(0,0,0,${0.04 + r() * 0.09})`;
+    ctx.fillRect(r() * W, r() * W, 1, 20 + r() * 140);
+  }
+  return toTex(c);
+}
+
+/** Alpha chevron strip (`> > >` pointing to +v) with a solid centre bus trace. White on transparent; tint via material. */
+export function chevronTex(bus = true): THREE.CanvasTexture {
+  const W = 128, H = 128;
+  const [c, ctx] = cnv(W, H);
+  ctx.clearRect(0, 0, W, H);
+  if (bus) {
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fillRect(W / 2 - 4, 0, 8, H);
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.fillRect(W / 2 - 9, 0, 18, H);
+  }
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 11;
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  ctx.moveTo(10, 84); ctx.lineTo(W / 2, 36); ctx.lineTo(W - 10, 84);
+  ctx.stroke();
+  const t = toTex(c);
+  t.anisotropy = 8;
+  return t;
+}
+
+/** Launch kicker runway: dark copper with lime hazard edges and glowing sky-launch arrows. u across, v along. */
+export function runwayTex(): THREE.CanvasTexture {
+  const W = 256, H = 256;
+  const [c, ctx] = cnv(W, H);
+  ctx.fillStyle = '#3b2416';
+  ctx.fillRect(0, 0, W, H);
+  const r = rng(12);
+  for (let i = 0; i < 400; i++) { ctx.fillStyle = `rgba(230,150,90,${0.05 + r() * 0.08})`; ctx.fillRect(r() * W, r() * H, 1, 8 + r() * 40); }
+  for (const x0 of [0, W - 30]) {
+    for (let y = -30; y < H + 30; y += 30) {
+      ctx.fillStyle = PAL.lime;
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x0 + 30, y - 15); ctx.lineTo(x0 + 30, y); ctx.lineTo(x0, y + 15); ctx.fill();
+    }
+  }
+  ctx.fillStyle = '#e0873d';
+  ctx.fillRect(40, 0, 6, H); ctx.fillRect(W - 46, 0, 6, H);
+  ctx.fillStyle = PAL.lime;
+  for (const y of [70, 190]) {
+    ctx.beginPath(); ctx.moveTo(W / 2, y - 46); ctx.lineTo(W / 2 + 56, y + 14); ctx.lineTo(W / 2 + 26, y + 14); ctx.lineTo(W / 2 + 26, y + 46);
+    ctx.lineTo(W / 2 - 26, y + 46); ctx.lineTo(W / 2 - 26, y + 14); ctx.lineTo(W / 2 - 56, y + 14); ctx.closePath(); ctx.fill();
+  }
+  return toTex(c);
+}
+
+/** Soft white radial glow, clamped. */
+export function glowTex(): THREE.CanvasTexture {
+  const [c, ctx] = cnv(128, 128);
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 63);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.25, 'rgba(255,255,255,0.55)'); g.addColorStop(0.6, 'rgba(255,255,255,0.14)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+  return toTex(c, { repeat: false });
+}
+
+/** Frothy sea-foam ring (white on transparent) for piers, islands and landmarks at the waterline. */
+export function foamTex(): THREE.CanvasTexture {
+  const S = 256;
+  const [c, ctx] = cnv(S, S);
+  const r = rng(91);
+  ctx.clearRect(0, 0, S, S);
+  for (let i = 0; i < 900; i++) {
+    const a = r() * Math.PI * 2, rad = S * (0.3 + 0.17 * Math.pow(r(), 0.7));
+    const x = S / 2 + Math.cos(a) * rad, y = S / 2 + Math.sin(a) * rad, s = 2 + r() * 7;
+    ctx.fillStyle = `rgba(255,255,255,${0.18 + r() * 0.5})`;
+    ctx.beginPath(); ctx.arc(x, y, s, 0, Math.PI * 2); ctx.fill();
+  }
+  const g = ctx.createRadialGradient(S / 2, S / 2, S * 0.27, S / 2, S / 2, S * 0.5);
+  g.addColorStop(0, 'rgba(255,255,255,0.75)'); g.addColorStop(0.35, 'rgba(255,255,255,0.25)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(S / 2, S / 2, S * 0.5, 0, Math.PI * 2); ctx.arc(S / 2, S / 2, S * 0.27, 0, Math.PI * 2, true); ctx.fill();
+  return toTex(c, { repeat: false });
+}
+
+/** Wafer die grid for the TapeOut globe: pearl base with fine gold scribe lines. */
+export function waferTex(): THREE.CanvasTexture {
+  const W = 512, H = 256;
+  const [c, ctx] = cnv(W, H);
+  ctx.fillStyle = '#f2eee8';
+  ctx.fillRect(0, 0, W, H);
+  const r = rng(55);
+  for (let y = 0; y < H; y += 16) for (let x = 0; x < W; x += 16) {
+    ctx.fillStyle = r() < 0.08 ? 'rgba(185,255,57,0.35)' : `rgba(${200 + r() * 40},${190 + r() * 40},${230 + r() * 25},0.35)`;
+    ctx.fillRect(x + 2, y + 2, 12, 12);
+  }
+  ctx.fillStyle = 'rgba(190,150,70,0.75)';
+  for (let x = 0; x < W; x += 16) ctx.fillRect(x, 0, 1.5, H);
+  for (let y = 0; y < H; y += 16) ctx.fillRect(0, y, W, 1.5);
+  return toTex(c);
+}
+
+/**
+ * Crisp hardware billboard: obsidian plate, brushed-gold keylines, accent rail and two text rows.
+ * Returned texture is unique; callers own disposal.
+ */
+export function labelTex(title: string, sub: string, accent: string, opts: { w?: number; h?: number; align?: 'center' | 'left'; titleColor?: string } = {}): THREE.CanvasTexture {
+  const W = opts.w ?? 1024, H = opts.h ?? 160;
+  const [c, ctx] = cnv(W, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#1a2129'); g.addColorStop(1, '#0d1116');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#d9b85e'; ctx.lineWidth = 4; ctx.strokeRect(6, 6, W - 12, H - 12);
+  ctx.strokeStyle = 'rgba(217,184,94,0.35)'; ctx.lineWidth = 2; ctx.strokeRect(14, 14, W - 28, H - 28);
+  ctx.fillStyle = accent; ctx.fillRect(14, 14, W - 28, 7);
+  const cx = opts.align === 'left' ? 44 : W / 2;
+  ctx.textAlign = opts.align === 'left' ? 'left' : 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = opts.titleColor ?? '#f7f6f2';
+  ctx.font = `700 ${Math.round(H * 0.34)}px "Space Grotesk", sans-serif`;
+  ctx.fillText(title, cx, H * (sub ? 0.43 : 0.55), W - 80);
+  if (sub) {
+    ctx.fillStyle = accent;
+    ctx.font = `700 ${Math.round(H * 0.19)}px "JetBrains Mono", monospace`;
+    ctx.fillText(sub, cx, H * 0.76, W - 80);
+  }
+  const t = toTex(c, { repeat: false });
+  t.anisotropy = 8;
+  return t;
+}

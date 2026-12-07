@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { toon, glow, hull, ribbon } from './kit';
-import { PAL, rng, toTex } from './textures';
+import { ribbon } from './kit';
+import { brushedTex, glowTex, PAL, rng } from './textures';
 import type { PlayerPhase } from './types';
 
 export interface HeroPose {
@@ -12,6 +12,10 @@ export interface HeroPose {
   phase: PlayerPhase;
   grounded: boolean;
   boosting: boolean;
+  /** Orbiting bit-nodes to show (0..4), e.g. cleared bus gates. */
+  nodes?: number;
+  /** Bus bits; bit i lights node i lime (1) or gold (0). */
+  nodeBits?: number;
 }
 
 export interface Hero {
@@ -19,137 +23,154 @@ export interface Hero {
   update(t: number, pose: HeroPose, groundY: number): void;
 }
 
+/** Smoothed 0..1 blend weights per phase so silhouettes cross-fade instead of popping. */
+interface Weights { high: number; low: number; clock: number; speed: number; air: number; dt: number }
 type V = [number, number, number];
-/** Smoothed 0..1 blend weights per morph state, so HIGH/LOW/CLOCK cross-fade instead of popping. */
-interface StateWeights { high: number; low: number; clock: number; speed: number; dt: number }
-type Rig = { root: THREE.Group; animate(t: number, pose: HeroPose, w: StateWeights): void };
-const v = (p: V) => new THREE.Vector3(...p);
-const up = new THREE.Vector3(0, 1, 0);
-const ceramic = toon({ color: PAL.cream });
-const fabric = toon({ color: '#e1ddcd' });
-const black = toon({ color: PAL.obsidian });
-const charcoal = toon({ color: '#333043' });
-const purple = toon({ color: '#242338' });
-const glass = toon({ color: '#19262f', emissive: '#263649', emissiveIntensity: 0.28 });
-const glassGlint = toon({ color: '#456274', emissive: '#344758', emissiveIntensity: 0.45 });
-const silver = toon({ color: '#a9a2a0' });
-const lime = glow(PAL.lime, 1.65);
-const limeDim = glow('#83be25', 0.95);
-const gold = glow('#ffca73', 1.38);
+const UP = new THREE.Vector3(0, 1, 0);
+const PHASE_COLOR = { SIGNAL: new THREE.Color('#b9ff39'), GROUND: new THREE.Color('#ffcf73'), CLOCK: new THREE.Color('#66fbd8') };
 
-function joint(parent: THREE.Object3D, p: V = [0, 0, 0]) {
-  const g = new THREE.Group();
-  g.position.set(...p);
-  parent.add(g);
-  return g;
-}
+/* ───────────── materials (one hero per page) ───────────── */
+const ceramic = new THREE.MeshStandardMaterial({ color: '#e4dfd3', roughness: 0.5, metalness: 0, envMapIntensity: 0.9 });
+const panel = new THREE.MeshStandardMaterial({ color: '#dedad0', roughness: 0.62, metalness: 0 });
+const pants = new THREE.MeshStandardMaterial({ color: '#1a2236', roughness: 0.7, metalness: 0.05 });
+const obsidian = new THREE.MeshPhysicalMaterial({ color: '#14161c', roughness: 0.28, metalness: 0.3, clearcoat: 0.8, clearcoatRoughness: 0.15 });
+const visor = new THREE.MeshPhysicalMaterial({ color: '#05080c', roughness: 0.04, metalness: 0.55, clearcoat: 1, clearcoatRoughness: 0.02, envMapIntensity: 1.8 });
+const sole = new THREE.MeshStandardMaterial({ color: '#fbfaf5', roughness: 0.55 });
+const copper = new THREE.MeshStandardMaterial({ map: brushedTex('#5a2a15', '#b06a42', '#f0b48a', 21), color: '#e3a47e', metalness: 0.95, roughness: 0.3 });
+const lime = new THREE.MeshBasicMaterial({ color: new THREE.Color(PAL.lime).multiplyScalar(2.2) });
+const limeSoft = new THREE.MeshBasicMaterial({ color: new THREE.Color(PAL.lime).multiplyScalar(1.3) });
+const glint = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffffff').multiplyScalar(2.4) });
 
-function part(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, p: V, ink = 0.015) {
+function part(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, p: V = [0, 0, 0], r?: V, cast = true) {
   const m = new THREE.Mesh(geo, mat);
   m.position.set(...p);
-  m.castShadow = ink > 0;
-  if (ink) hull(m, ink);
+  if (r) m.rotation.set(...r);
+  m.castShadow = cast;
   parent.add(m);
   return m;
 }
+const joint = (parent: THREE.Object3D, p: V = [0, 0, 0], r?: V) => {
+  const g = new THREE.Group();
+  g.position.set(...p);
+  if (r) g.rotation.set(...r);
+  parent.add(g);
+  return g;
+};
+const rbox = (w: number, h: number, d: number, r: number) => new RoundedBoxGeometry(w, h, d, 2, r);
 
-function box(parent: THREE.Object3D, p: V, size: V, radius: number, mat: THREE.Material, ink = 0.015) {
-  return part(parent, new RoundedBoxGeometry(...size, 2, radius), mat, p, ink);
+/** Two-bone IK in a shared space: returns the mid joint for root→target with a bend pole. */
+function solveIK(root: THREE.Vector3, target: THREE.Vector3, l1: number, l2: number, pole: THREE.Vector3, out: THREE.Vector3) {
+  const dir = target.clone().sub(root);
+  const d = THREE.MathUtils.clamp(dir.length(), Math.abs(l1 - l2) + 1e-3, (l1 + l2) * 0.999);
+  dir.normalize();
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  const bend = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+  return out.copy(root).addScaledVector(dir, a).addScaledVector(bend, h);
 }
 
-function orb(parent: THREE.Object3D, p: V, size: V, mat: THREE.Material, ink = 0.015, detail = 16) {
-  const geo = new THREE.SphereGeometry(1, detail, Math.max(6, detail / 2));
-  geo.scale(...size);
-  return part(parent, geo, mat, p, ink);
-}
-
-function bone(parent: THREE.Object3D, a: V, b: V, r0: number, r1: number, mat: THREE.Material, ink = 0.012, sides = 9) {
-  const start = v(a), delta = v(b).sub(start);
-  const center = start.clone().addScaledVector(delta, 0.5);
-  const m = part(parent, new THREE.CylinderGeometry(r1, r0, delta.length(), sides), mat, center.toArray(), ink);
-  m.quaternion.setFromUnitVectors(up, delta.normalize());
-  return m;
-}
-
-/** A flat, real-geometry badge; still crisp when the camera catches it edge-on. */
-function mark(parent: THREE.Object3D, pitch: number, xMat: THREE.Material, barMat: THREE.Material) {
-  for (const [x, y] of [[0, 0], [2, 0], [1, 1], [0, 2], [2, 2]]) {
-    box(parent, [(x - 1.49) * pitch, (1 - y) * pitch, 0], [pitch * 0.87, pitch * 0.87, 0.012], 0.005, xMat, 0);
-  }
-  for (const [x, w] of [[1.76, 0.40], [2.27, 0.28]]) {
-    box(parent, [x * pitch, 0, 0], [pitch * w, pitch * 2.87, 0.012], 0.005, barMat, 0);
-  }
-}
-
-/** A ring-built crystal taper with deliberately flat, cut facets. */
-function crystal(rings: [number, number][], sides: number, depth = 1, firstRing = 0) {
-  const verts: number[] = [];
-  const point = (i: number, k: number) => {
-    const [y, r] = rings[i];
-    const a = (k + 0.5 + ((i + firstRing) % 2) * 0.25) * 2 * Math.PI / sides;
-    return [Math.sin(a) * r, y, Math.cos(a) * r * depth];
-  };
-  for (let i = 1; i < rings.length; i++) {
-    for (let k = 0; k < sides; k++) {
-      const a = point(i - 1, k), b = point(i - 1, k + 1), c = point(i, k), d = point(i, k + 1);
-      if (rings[i - 1][1] > 0) verts.push(...a, ...b, ...c);
-      if (rings[i][1] > 0) verts.push(...b, ...d, ...c);
+/** A capsule limb segment re-aimed every frame between two joints. */
+class Segment {
+  readonly mesh: THREE.Mesh;
+  constructor(parent: THREE.Object3D, radius: number, readonly length: number, mat: THREE.Material, radiusEnd = radius) {
+    const geo = new THREE.CapsuleGeometry(1, 1, 4, 12);
+    // Taper: scale top ring to radiusEnd, bottom to radius, then normalize the length.
+    const pos = geo.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i), k = THREE.MathUtils.lerp(radius, radiusEnd, THREE.MathUtils.clamp(y + 0.5, 0, 1));
+      const ny = y > 0.5 ? 0.5 * length + (y - 0.5) * radiusEnd : y < -0.5 ? -0.5 * length + (y + 0.5) * radius : y * length;
+      pos.setXYZ(i, pos.getX(i) * k, ny, pos.getZ(i) * k);
     }
+    geo.computeVertexNormals();
+    this.mesh = part(parent, geo, mat);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-  geo.computeVertexNormals();
-  return geo;
+  aim(a: THREE.Vector3, b: THREE.Vector3) {
+    this.mesh.position.copy(a).lerp(b, 0.5);
+    this.mesh.quaternion.setFromUnitVectors(UP, b.clone().sub(a).normalize());
+  }
 }
 
-function brushedCopper() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 256, 128);
-  grad.addColorStop(0, '#713922');
-  grad.addColorStop(0.44, '#e5a571');
-  grad.addColorStop(1, '#985432');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 128);
-  const random = rng(42);
-  for (let i = 0; i < 620; i++) {
-    ctx.fillStyle = random() > 0.55 ? 'rgba(255,222,176,.23)' : 'rgba(64,19,8,.14)';
-    ctx.fillRect(random() * 256, random() * 128, random() * 72 + 5, 1);
+/** Elliptical chamfered wing-deck outline (x across, y = -forward). */
+function boardShape(scale: number) {
+  const pts: THREE.Vector2[] = [];
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+    const z = 0.86 * Math.sign(s) * Math.abs(s) ** 0.82;
+    const nose = z > 0 ? 1 - 0.32 * (z / 0.86) ** 2 : 1 + 0.08 * (-z / 0.86);
+    const x = 0.33 * Math.sign(c) * Math.abs(c) ** 0.62 * nose;
+    pts.push(new THREE.Vector2(x * scale, -z * scale));
   }
-  return toon({ map: toTex(canvas) });
+  return new THREE.Shape(pts);
+}
+function boardSlab(scale: number, depth: number, bevel: number) {
+  const g = new THREE.ExtrudeGeometry(boardShape(scale), { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, curveSegments: 4 });
+  g.rotateX(-Math.PI / 2);
+  return g;
 }
 
-function scarfTail(parent: THREE.Object3D) {
-  const n = 22;
-  const pos = new Float32Array((n + 1) * 6);
-  const indices: number[] = [];
-  for (let i = 0; i < n; i++) {
-    const a = i * 2;
-    indices.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+function buildBoard(parent: THREE.Group) {
+  const board = joint(parent);
+  part(board, boardSlab(1, 0.06, 0.022), obsidian, [0, -0.07, 0]);
+  const rim = new THREE.MeshBasicMaterial({ color: PHASE_COLOR.SIGNAL.clone().multiplyScalar(2.4) });
+  part(board, boardSlab(1.05, 0.018, 0), rim, [0, -0.045, 0], undefined, false);
+  part(board, boardSlab(0.92, 0.012, 0.016), copper, [0, 0.0, 0]);
+  // Grip strip + footpads.
+  part(board, rbox(0.1, 0.012, 1.05, 0.005), obsidian, [0, 0.03, -0.02]);
+  for (const z of [0.36, -0.38]) {
+    part(board, rbox(0.42, 0.02, 0.24, 0.008), obsidian, [0.02, 0.034, z]);
+    part(board, rbox(0.44, 0.006, 0.02, 0.003), limeSoft, [0.02, 0.046, z + 0.12], undefined, false);
   }
+  // Twin rear thrusters.
+  const flames: THREE.Mesh[] = [];
+  const flameMat = new THREE.MeshBasicMaterial({ color: PHASE_COLOR.SIGNAL.clone().multiplyScalar(2.6), transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+  const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffffff').multiplyScalar(2.6) });
+  for (const x of [-0.15, 0.15]) {
+    const pod = joint(board, [x, -0.035, -0.76]);
+    part(pod, new THREE.CylinderGeometry(0.065, 0.085, 0.24, 14), obsidian, [0, 0, 0], [Math.PI / 2, 0, 0]);
+    part(pod, new THREE.TorusGeometry(0.068, 0.012, 6, 18), copper, [0, 0, -0.12]);
+    part(pod, new THREE.CircleGeometry(0.055, 16), coreMat, [0, 0, -0.123], [0, Math.PI, 0], false);
+    const flame = part(pod, new THREE.ConeGeometry(0.06, 0.5, 12, 1, true).rotateX(Math.PI).translate(0, 0.25, 0), flameMat, [0, 0, -0.12], [-Math.PI / 2, 0, 0], false);
+    flame.renderOrder = 3;
+    flames.push(flame);
+  }
+  // Under-glow.
+  const under = new THREE.MeshBasicMaterial({ map: glowTex(), color: PHASE_COLOR.SIGNAL.clone(), transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false });
+  const underGlow = part(board, new THREE.PlaneGeometry(1.0, 2.0), under, [0, -0.1, 0], [-Math.PI / 2, 0, 0], false);
+  underGlow.renderOrder = 2;
+  return { board, rim, flames, flameMat, under };
+}
+
+function shoe(parent: THREE.Object3D) {
+  const g = joint(parent);
+  part(g, rbox(0.13, 0.05, 0.3, 0.02), sole, [0, 0.025, 0.02]);
+  part(g, rbox(0.12, 0.08, 0.26, 0.035), ceramic, [0, 0.08, 0.0]);
+  part(g, rbox(0.124, 0.014, 0.27, 0.006), lime, [0, 0.052, 0.02], undefined, false);
+  part(g, rbox(0.1, 0.06, 0.08, 0.02), obsidian, [0, 0.12, -0.07]);
+  return g;
+}
+
+/** Multi-segment acid-lime silk scarf streaming behind the rider (carve space). */
+function scarf(parent: THREE.Object3D) {
+  const n = 24, pos = new Float32Array((n + 1) * 6), idx: number[] = [];
+  for (let i = 0; i < n; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
   const geo = new THREE.BufferGeometry();
   const attr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('position', attr);
-  geo.setIndex(indices);
-  const silk = toon({ color: PAL.lime, emissive: '#557e1b', emissiveIntensity: 0.67, side: THREE.DoubleSide });
-  const tail = part(parent, geo, silk, [-0.16, -0.11, -0.21], 0);
+  geo.setIndex(idx);
+  const silk = new THREE.MeshStandardMaterial({ color: PAL.lime, emissive: '#7fbf1c', emissiveIntensity: 0.9, roughness: 0.45, side: THREE.DoubleSide });
+  const tail = part(parent, geo, silk);
   tail.frustumCulled = false;
-  tail.castShadow = true;
-  return (t: number, action: boolean, whip = 0) => {
-    // CLOCK whip: high-frequency, longer, flatter streaming; the silk glows hotter too.
-    silk.emissiveIntensity = 0.67 + 1.1 * whip;
-    const freq = (action ? 11 : 7.2) + 9 * whip;
-    for (let i = 0; i < n + 1; i++) {
+  return (anchor: THREE.Vector3, t: number, speed: number, whip: number) => {
+    silk.emissiveIntensity = 0.9 + 1.2 * whip;
+    const freq = 7 + speed * 5 + whip * 7, len = 0.85 + speed * 0.75 + whip * 0.35;
+    for (let i = 0; i <= n; i++) {
       const u = i / n;
-      const wave = Math.sin(t * freq - u * (8.0 + 4 * whip));
-      const twitch = (0.04 + 0.05 * whip) * Math.sin(t * (10 + 16 * whip) - u * 13);
-      const x = -0.59 * u + u * wave * (0.10 - 0.03 * whip);
-      const y = 0.09 * Math.sin(Math.PI * u) - 0.25 * u + (wave * (0.13 - 0.05 * whip) + twitch) * u + 0.12 * whip * u;
-      const z = -u * ((action ? 1.37 : 1.02) + 0.55 * whip);
-      const w = 0.09 * (1 - 0.36 * u) * (i === n ? 0.05 : 1);
-      const twist = 0.62 + 0.31 * Math.sin(t * 6 - u * 4.5);
+      const wave = Math.sin(t * freq - u * (7.5 + 3 * whip));
+      const flutter = (0.05 + 0.04 * whip) * Math.sin(t * (11 + 12 * whip) - u * 13);
+      const x = anchor.x + 0.06 * u + u * wave * 0.11;
+      const y = anchor.y - 0.32 * u * (1 - speed * 0.6) + (wave * 0.1 + flutter) * u;
+      const z = anchor.z - u * len;
+      const w = 0.075 * (1 - 0.45 * u) * (i === n ? 0.15 : 1);
+      const twist = 0.7 + 0.4 * Math.sin(t * 6 - u * 4.5);
       attr.setXYZ(i * 2, x - w * Math.cos(twist), y + w * Math.sin(twist), z);
       attr.setXYZ(i * 2 + 1, x + w * Math.cos(twist), y - w * Math.sin(twist), z);
     }
@@ -158,204 +179,85 @@ function scarfTail(parent: THREE.Object3D) {
   };
 }
 
-function discRider(): Rig {
-  const root = new THREE.Group();
-  const carve = joint(root, [0, 0.34, 0]);
-  const deck = joint(carve, [0, -0.014, 0]);
-  deck.scale.set(0.82, 1, 1.13);
-  const copper = brushedCopper();
-  const cyl = (y: number, rt: number, rb: number, h: number, mat: THREE.Material, ink = 0.015) =>
-    part(deck, new THREE.CylinderGeometry(rt, rb, h, 32), mat, [0, y, 0], ink);
-  cyl(-0.060, 0.875, 0.755, 0.148, black, 0.022);
-  // Under-disc trim owns its material so its colour can track state + speed.
-  const trim = glow(PAL.lime, 1.65);
-  cyl(-0.049, 0.895, 0.874, 0.050, trim, 0);
-  cyl(0.040, 0.795, 0.882, 0.099, copper, 0.012);
-  cyl(0.09, 0.695, 0.708, 0.023, charcoal, 0.011);
-  for (let i = 0; i < 8; i++) {
-    const a = (i + 0.5) * Math.PI / 4;
-    const screw = part(deck, new THREE.CylinderGeometry(0.026, 0.026, 0.012, 7), i % 2 ? limeDim : silver, [Math.sin(a) * 0.736, 0.095, Math.cos(a) * 0.736], 0);
-    screw.rotation.y = a;
-  }
-  cyl(-0.132, 0.57, 0.47, 0.052, copper);
-  cyl(-0.167, 0.386, 0.352, 0.026, trim, 0);
+function buildRider(carve: THREE.Group) {
+  const body = joint(carve, [0, 0.05, 0]);
+  const pelvis = joint(body);
+  part(pelvis, new THREE.SphereGeometry(1, 18, 12).scale(0.2, 0.14, 0.15), pants);
+  const torso = joint(pelvis, [0, 0.02, 0]);
+  // Ceramic tech jacket: lathe torso with a flared hem that covers the pelvis (no seam clipping).
+  const prof = [[0.0, -0.1], [0.215, -0.1], [0.232, -0.04], [0.2, 0.1], [0.215, 0.3], [0.225, 0.44], [0.19, 0.55], [0.11, 0.63], [0.0, 0.645]]
+    .map(([r, y]) => new THREE.Vector2(r, y));
+  const jacket = new THREE.LatheGeometry(prof, 22);
+  jacket.scale(1.12, 1, 0.74);
+  part(torso, jacket, ceramic);
+  part(torso, new THREE.TorusGeometry(0.22, 0.018, 6, 26).scale(1.12, 0.74, 1), limeSoft, [0, -0.06, 0], [Math.PI / 2, 0, 0], false);
+  part(torso, rbox(0.012, 0.42, 0.012, 0.005), lime, [0, 0.27, 0.17], [0.12, 0, 0], false);
+  part(torso, rbox(0.3, 0.18, 0.05, 0.03), panel, [0, 0.38, -0.155]);
+  for (const [x, y] of [[0, 0], [2, 0], [1, 1], [0, 2], [2, 2]]) part(torso, new THREE.BoxGeometry(0.03, 0.03, 0.008), obsidian, [(x - 1.4) * 0.034, 0.42 - y * 0.034, -0.183], undefined, false);
+  part(torso, new THREE.CylinderGeometry(0.06, 0.07, 0.14, 12), obsidian, [0, 0.66, 0.01]);
+  part(torso, new THREE.TorusGeometry(0.1, 0.035, 8, 20), ceramic, [0, 0.62, 0.0], [Math.PI / 2, 0, 0]);
 
-  // State halo: a ring floating under the disc that blooms/compresses with the morph.
-  const haloMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
-  const halo = new THREE.Mesh(new THREE.TorusGeometry(0.98, 0.04, 6, 56), haloMat);
-  halo.rotation.x = Math.PI / 2;
-  halo.position.y = -0.24;
-  halo.renderOrder = 2;
-  carve.add(halo);
-  const halo2 = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.018, 5, 56), haloMat);
-  halo2.rotation.x = Math.PI / 2;
-  halo2.position.y = -0.3;
-  halo2.renderOrder = 2;
-  carve.add(halo2);
-
-  // Opposing feet and open knees sell the longboard stance, rather than a seated figure.
-  const hips = joint(carve, [0.014, 0.99, -0.105]);
-  orb(hips, [0, 0.014, 0], [0.305, 0.212, 0.232], purple, 0.016, 10);
-  const legs: { hip: V; knee: V; ankle: V; yaw: number }[] = [
-    { hip: [-0.185, 0.98, -0.155], knee: [-0.42, 0.69, 0.35], ankle: [-0.28, 0.27, 0.56], yaw: -0.68 },
-    { hip: [0.208, 0.98, -0.135], knee: [0.46, 0.66, -0.19], ankle: [0.25, 0.27, -0.53], yaw: 0.50 },
-  ];
-  for (const { hip, knee, ankle, yaw } of legs) {
-    bone(carve, hip, knee, 0.166, 0.132, purple);
-    orb(carve, knee, [0.137, 0.136, 0.137], purple, 0.011, 10);
-    bone(carve, knee, ankle, 0.127, 0.087, charcoal);
-    const shoe = joint(carve, [ankle[0], 0.173, ankle[2]]);
-    shoe.rotation.y = yaw;
-    box(shoe, [0, -0.022, 0.059], [0.232, 0.089, 0.425], 0.042, ceramic, 0.012);
-    box(shoe, [0, 0.047, 0.056], [0.224, 0.13, 0.401], 0.059, black);
-    box(shoe, [0, 0.100, 0.093], [0.145, 0.018, 0.088], 0.008, limeDim, 0);
-  }
-
-  const torso = joint(carve, [0.012, 1.035, -0.105]);
-  torso.rotation.set(0.27, -0.19, -0.15);
-  part(torso, crystal([[-0.07, 0], [-0.045, 0.286], [0.20, 0.317], [0.52, 0.409], [0.61, 0.255], [0.649, 0]], 10, 0.66), ceramic, [0, 0, 0], 0.019);
-  box(torso, [0, 0.002, 0], [0.528, 0.102, 0.405], 0.046, fabric, 0.01);
-  const patch = joint(torso, [0.006, 0.355, -0.255]);
-  patch.rotation.y = Math.PI;
-  patch.rotation.x = -0.075;
-  box(patch, [0, 0, 0], [0.476, 0.392, 0.065], 0.048, fabric, 0.007);
-  mark(joint(patch, [0, 0.009, 0.037]), 0.098, black, limeDim);
-
-  const arms = [-1, 1].map(s => {
-    const arm = joint(torso, [s * 0.32, 0.5, 0.01]);
-    const elbow: V = [s * (s < 0 ? 0.25 : 0.36), -0.24, s < 0 ? 0.12 : -0.115];
-    const wrist: V = [s * (s < 0 ? 0.43 : 0.61), -0.32, s < 0 ? 0.31 : -0.23];
-    orb(arm, [0, 0, 0], [0.14, 0.145, 0.135], ceramic, 0.014, 10);
-    bone(arm, [0, 0, 0], elbow, 0.138, 0.116, ceramic, 0.014);
-    orb(arm, elbow, [0.117, 0.117, 0.115], ceramic, 0.01, 10);
-    bone(arm, elbow, wrist, 0.107, 0.073, fabric, 0.012);
-    orb(arm, wrist, [0.11, 0.071, 0.101], black, 0.012, 10);
-    return arm;
-  });
-  bone(torso, [0, 0.55, 0.015], [0, 0.759, 0.021], 0.157, 0.14, charcoal);
-  const collar = part(torso, new THREE.TorusGeometry(0.186, 0.044, 8, 24), toon({ color: PAL.lime, emissive: '#608418', emissiveIntensity: 0.5 }), [0, 0.639, 0.025], 0.01);
-  collar.rotation.x = Math.PI / 2;
-  const scarf = scarfTail(joint(torso, [0.025, 0.75, 0.007]));
-
-  const head = joint(torso, [0, 0.883, 0.059]);
-  const hoodGeo = new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0.89, Math.PI - 0.89);
-  hoodGeo.rotateX(Math.PI / 2);
-  hoodGeo.scale(0.306, 0.351, 0.325);
-  const hoodVerts = hoodGeo.getAttribute('position');
-  for (let i = 0; i < hoodVerts.count; i++) {
-    // Drop the fabric into a draped point around the back of the collar.
-    const back = Math.max(0, -hoodVerts.getZ(i) / 0.325);
-    const low = Math.max(0, -hoodVerts.getY(i) / 0.351);
-    hoodVerts.setY(i, hoodVerts.getY(i) - 0.18 * back * low);
-    hoodVerts.setZ(i, hoodVerts.getZ(i) - 0.06 * back * low);
-  }
-  hoodGeo.computeVertexNormals();
-  part(head, hoodGeo, ceramic, [0, 0.03, -0.037], 0.019);
-  const seam = new THREE.TorusGeometry(1, 0.047, 7, 26);
-  seam.scale(0.239, 0.274, 0.26);
-  part(head, seam, fabric, [0, 0.03, 0.167], 0.009);
-  orb(head, [0, -0.006, 0.041], [0.235, 0.263, 0.248], black, 0.012, 14);
-  box(head, [0, -0.019, 0.219], [0.416, 0.2, 0.155], 0.072, glass, 0.01);
-  box(head, [0, 0.003, 0.295], [0.332, 0.046, 0.019], 0.008, glassGlint, 0);
+  const head = joint(torso, [0, 0.76, 0.02]);
+  const hood = new THREE.SphereGeometry(0.17, 22, 16);
+  hood.scale(1, 1.06, 1.1);
+  part(head, hood, ceramic);
+  part(head, new THREE.ConeGeometry(0.09, 0.2, 10).rotateX(-2.2), ceramic, [0, -0.06, -0.17]);
+  part(head, new THREE.SphereGeometry(0.15, 22, 14, Math.PI * 0.08, Math.PI * 0.84, Math.PI * 0.24, Math.PI * 0.5).scale(1, 0.92, 1.04), visor, [0, -0.01, 0.045]);
+  part(head, new THREE.TorusGeometry(0.135, 0.018, 6, 24, Math.PI * 1.05).scale(1, 1.05, 1), panel, [0, -0.0, 0.1], [0, 0, -Math.PI * 0.025]);
+  part(head, rbox(0.1, 0.012, 0.012, 0.005), glint, [-0.03, 0.05, 0.19], [0.35, 0, 0.25], false);
   for (const s of [-1, 1]) {
-    bone(head, [s * 0.242, -0.014, 0.034], [s * 0.323, -0.014, 0.034], 0.14, 0.123, charcoal, 0.014, 14);
-    bone(head, [s * 0.323, -0.014, 0.034], [s * 0.339, -0.014, 0.034], 0.092, 0.092, copper, 0, 14);
-    box(head, [s * 0.343, -0.014, 0.034], [0.014, 0.089, 0.044], 0.006, lime, 0);
+    part(head, new THREE.CylinderGeometry(0.06, 0.06, 0.06, 18), copper, [s * 0.172, -0.01, 0.0], [0, 0, Math.PI / 2]);
+    part(head, new THREE.TorusGeometry(0.045, 0.008, 6, 18), lime, [s * 0.205, -0.01, 0.0], [0, Math.PI / 2, 0], false);
   }
 
-  const trimColor = new THREE.Color(), haloColor = new THREE.Color();
-  return { root, animate(t, pose, w) {
-    const { speed, leanAngle, squashY, grounded, boosting } = pose;
-    const effort = Math.min(speed / 18, 1);
-    // Stance cross-fades with the morph weights (HIGH tall, LOW crouched, CLOCK tucked).
-    const stance = 1.03 * w.high + 0.86 * w.low + 0.95 * w.clock;
-    const height = squashY * stance;
-    const bank = leanAngle * (1 + 0.45 * w.low + 0.15 * w.clock);
-    const hover = 0.085 * w.high * (1 + 0.35 * Math.sin(t * 2.4)) - 0.045 * w.low;
-    carve.position.y = (grounded ? 0.36 : 0.39) + 0.025 * Math.sin(t * (3.2 + 2.4 * w.clock)) + hover;
-    carve.rotation.set(0.035 + 0.075 * effort + 0.07 * w.clock * effort - (grounded ? 0 : 0.11), Math.PI, bank);
-    carve.scale.set(1 + (1 - height) * 0.24, height, 1);
-    // CLOCK: deep aerodynamic surf tuck; head lifts to keep the visor on the line.
-    torso.rotation.x = 0.22 + 0.14 * effort + 0.045 * Math.cos(t * 3.2) + 0.34 * w.clock + 0.06 * w.low;
-    torso.rotation.z = -0.15 + 0.22 * bank + 0.033 * Math.cos(t * 3.2);
-    const open = 0.32 * w.high, swept = 0.22 * w.clock;
-    arms[0].rotation.z = -0.06 - 0.10 * Math.sin(t * 3.2) - (grounded ? 0 : 0.19) - open + swept * 0.4;
-    arms[1].rotation.z = 0.08 + 0.10 * Math.sin(t * 3.2 + 0.5) + (grounded ? 0 : 0.19) + open - swept * 0.4;
-    arms[0].rotation.x = -0.5 * swept * 2;
-    arms[1].rotation.x = -0.5 * swept * 2;
-    head.rotation.y = 0.18 + leanAngle * 0.75 + 0.14 * Math.cos(t * 2.0) * (1 - 0.6 * w.clock);
-    head.rotation.x = -0.09 + 0.035 * Math.sin(t * 2.7) - 0.26 * w.clock;
-    scarf(t, boosting || effort > 0.65, w.clock * (0.55 + 0.45 * effort));
-
-    // Under-disc trim: lime-white when HIGH, copper-gold when LOW, hot acid-lime with CLOCK speed.
-    trimColor.setRGB(0.80 * w.high + 0.85 * w.low + 0.73 * w.clock, 1.0 * w.high + 0.62 * w.low + 1.0 * w.clock, 0.72 * w.high + 0.22 * w.low + 0.22 * w.clock);
-    trim.color.copy(trimColor).multiplyScalar(1.25 + 0.6 * w.high + 0.9 * w.clock * (0.5 + w.speed) + 0.5 * Math.sin(t * 9) * w.clock * w.speed);
-
-    // Halo: expanded + bright (HIGH), compressed copper-gold (LOW), strobing lime (CLOCK).
-    haloColor.setRGB(0.88 * w.high + 0.85 * w.low + 0.73 * w.clock, 1.0 * w.high + 0.66 * w.low + 1.0 * w.clock, 0.78 * w.high + 0.25 * w.low + 0.22 * w.clock);
-    haloMat.color.copy(haloColor).multiplyScalar(1.6 + 0.9 * w.clock);
-    const breathe = Math.sin(t * (2.4 + 8 * w.clock));
-    const hr = 1.08 * w.high + 0.74 * w.low + 0.96 * w.clock + 0.05 * breathe * (w.high + w.clock);
-    halo.scale.set(hr, hr, 1 + 0.6 * w.high);
-    halo2.scale.setScalar(hr * (1.0 + 0.08 * breathe * w.high));
-    halo.position.y = -0.24 - 0.05 * w.high * (1 + breathe * 0.4) + 0.08 * w.low;
-    halo2.position.y = halo.position.y - 0.06 - 0.04 * w.high;
-    haloMat.opacity = Math.min(1, 0.55 * w.high + 0.4 * w.low + (0.45 + 0.4 * w.speed) * w.clock);
-  } };
+  // Arms: shoulder balls + IK'd sleeves (torso space).
+  const shoulders = [new THREE.Vector3(-0.235, 0.5, 0), new THREE.Vector3(0.235, 0.5, 0)];
+  for (const s of shoulders) part(torso, new THREE.SphereGeometry(0.075, 14, 10), ceramic, s.toArray() as V);
+  const arms = shoulders.map(() => ({
+    upper: new Segment(torso, 0.062, 0.29, ceramic, 0.055),
+    fore: new Segment(torso, 0.05, 0.27, ceramic, 0.042),
+    elbow: part(torso, new THREE.SphereGeometry(0.056, 12, 8), panel),
+    hand: part(torso, new THREE.SphereGeometry(1, 12, 8).scale(0.05, 0.045, 0.065), obsidian),
+    cuff: part(torso, new THREE.TorusGeometry(0.046, 0.01, 6, 16), lime, [0, 0, 0], undefined, false),
+  }));
+  // Legs: IK'd tapered surf pants locked to the footpads (body space).
+  const legs = [0, 1].map(() => ({
+    thigh: new Segment(body, 0.085, 0.45, pants, 0.072),
+    shin: new Segment(body, 0.064, 0.43, pants, 0.05),
+    knee: part(body, new THREE.SphereGeometry(0.072, 12, 8), pants),
+    cuff: part(body, new THREE.CylinderGeometry(0.058, 0.058, 0.04, 14), limeSoft, [0, 0, 0], undefined, false),
+    shoe: shoe(body),
+  }));
+  return { body, pelvis, torso, head, arms, legs, shoulders };
 }
 
-function shadow(parent: THREE.Group, size: number) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 64;
-  const ctx = canvas.getContext('2d')!;
-  const fade = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
-  fade.addColorStop(0, 'rgba(35,22,31,.42)');
-  fade.addColorStop(0.5, 'rgba(35,22,31,.19)');
-  fade.addColorStop(1, 'rgba(35,22,31,0)');
-  ctx.fillStyle = fade;
-  ctx.fillRect(0, 0, 64, 64);
-  const mat = new THREE.MeshBasicMaterial({ map: toTex(canvas, { repeat: false }), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
-  const plane = part(parent, new THREE.PlaneGeometry(size, size * 0.9), mat, [0, 0.034, 0], 0);
-  plane.rotation.x = -Math.PI / 2;
-  return plane;
-}
-
+/** Twin energy wake ribbons + motes, built in hero-group space (+z trails behind). */
 function wake(parent: THREE.Group) {
-  const length = 3.2;
-  const altitude = 0.31;
   const curves = [-1, 1].map(s => new THREE.CatmullRomCurve3([
-    v([s * 0.19, altitude, 0.25]),
-    v([s * 0.22, 0.22, 0.8]),
-    v([s * 0.15, 0.18, length * 0.68]),
-    v([s * 0.06, 0.12, length]),
+    new THREE.Vector3(s * 0.15, 0.0, 0.8), new THREE.Vector3(s * 0.2, -0.04, 1.5), new THREE.Vector3(s * 0.14, -0.08, 2.6), new THREE.Vector3(s * 0.05, -0.12, 3.8),
   ]));
-  const ribbons = curves.map((curve, i) => {
-    const r = ribbon(curve, 0.043, i === 0 ? PAL.lime : '#ffb360', { intensity: 1.45, taper: 0.82, segments: 24 });
+  const ribbons = curves.map(curve => {
+    const r = ribbon(curve, 0.05, PAL.lime, { intensity: 1.5, taper: 0.85, segments: 24 });
     parent.add(r);
-    const uniform = (r.material as THREE.ShaderMaterial).uniforms.uColor as { value: THREE.Color };
-    return { r, uniform, base: uniform.value.clone(), clock: new THREE.Color(PAL.lime).multiplyScalar(2.6) };
+    return (r.material as THREE.ShaderMaterial).uniforms.uColor as { value: THREE.Color };
   });
-  const random = rng(606);
-  const geo = new THREE.OctahedronGeometry(0.042);
-  const motes = Array.from({ length: 18 }, (_, i) => ({
-    mesh: part(parent, geo, i % 3 ? lime : gold, [0, 0, 0], 0),
-    curve: curves[i % 2], phase: random(), size: 0.62 + random() * 0.66,
+  const random = rng(606), geo = new THREE.OctahedronGeometry(0.04);
+  const moteMat = new THREE.MeshBasicMaterial({ color: PHASE_COLOR.SIGNAL.clone().multiplyScalar(2.4) });
+  const motes = Array.from({ length: 14 }, (_, i) => ({
+    mesh: part(parent, geo, moteMat, [0, 0, 0], undefined, false), curve: curves[i % 2], phase: random(), size: 0.6 + random() * 0.7,
     dx: random() - 0.5, dy: random(), spin: 2 + random() * 5,
   }));
-  return (t: number, pose: HeroPose, w: StateWeights) => {
+  return (t: number, pose: HeroPose, color: THREE.Color) => {
     parent.visible = pose.speed > 1.1;
     if (!parent.visible) return;
-    parent.scale.z = 0.15 + Math.min(pose.speed / 20, 1.4) * (1 + 0.35 * w.clock);
-    // CLOCK: twin tails both turn bright acid-lime and widen.
-    for (const rb of ribbons) {
-      rb.uniform.value.copy(rb.base).lerp(rb.clock, w.clock);
-      rb.r.scale.x = 1 + 0.45 * w.clock;
-    }
+    parent.scale.z = 0.2 + Math.min(pose.speed / 20, 1.5);
+    for (const u of ribbons) u.value.copy(color).multiplyScalar(pose.boosting ? 2.6 : 1.6);
+    moteMat.color.copy(color).multiplyScalar(2.4);
     for (const m of motes) {
-      const u = (m.phase + t * 0.65) % 1;
+      const u = (m.phase + t * 0.7) % 1;
       m.curve.getPoint(u, m.mesh.position);
-      m.mesh.position.x += m.dx * (0.11 + u * 0.72);
-      m.mesh.position.y += m.dy * (0.08 + 0.17 * u) + 0.055 * Math.sin(u * 13 + m.spin);
+      m.mesh.position.x += m.dx * (0.1 + u * 0.7);
+      m.mesh.position.y += m.dy * (0.08 + 0.16 * u) + 0.05 * Math.sin(u * 13 + m.spin);
       m.mesh.rotation.set(t * m.spin, t * 2 + m.phase * 6, u * 3);
       const fade = Math.min(1, u * 14, (1 - u) * 6) * m.size;
       m.mesh.scale.set(fade, fade, fade * (pose.boosting ? 3 : 1.5));
@@ -363,12 +265,12 @@ function wake(parent: THREE.Group) {
   };
 }
 
-/** CLOCK speed aura: an elongated fresnel shell streaming behind the rider. */
+/** CLOCK speed aura: elongated fresnel shell streaming behind the rider. */
 function speedAura(parent: THREE.Group) {
   const geo = new THREE.SphereGeometry(1, 20, 14);
-  geo.scale(0.95, 1.05, 1.75);
+  geo.scale(0.75, 1.05, 1.6);
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uColor: { value: new THREE.Color(PAL.lime).multiplyScalar(2.2) }, uOpacity: { value: 0 }, uTime: { value: 0 } },
+    uniforms: { uColor: { value: PHASE_COLOR.CLOCK.clone().multiplyScalar(2) }, uOpacity: { value: 0 }, uTime: { value: 0 } },
     vertexShader: /* glsl */ `
       varying vec3 vN; varying vec3 vV; varying vec3 vP;
       void main(){
@@ -388,73 +290,208 @@ function speedAura(parent: THREE.Group) {
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   });
   const shell = new THREE.Mesh(geo, mat);
-  shell.position.set(0, 1.05, 0.35);
+  shell.position.set(0, 0.75, 0.35);
   shell.renderOrder = 4;
   parent.add(shell);
-  return (t: number, w: StateWeights) => {
+  return (t: number, w: Weights) => {
     const k = w.clock * Math.min(1, 0.25 + w.speed * 1.1);
     shell.visible = k > 0.02;
-    mat.uniforms.uOpacity.value = 0.85 * k;
+    mat.uniforms.uOpacity.value = 0.7 * k;
     mat.uniforms.uTime.value = t;
     shell.scale.set(1, 1, 1 + 0.35 * w.speed + 0.05 * Math.sin(t * 31));
   };
 }
 
-/** LOW grounding ring: a compressed obsidian + copper-gold disc pinned to the ground under the rider. */
-function groundRing(parent: THREE.Group) {
-  const inkMat = new THREE.MeshBasicMaterial({ color: PAL.obsidian, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-  const goldMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#d9b85e').multiplyScalar(1.7), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.72, 1.02, 48), inkMat);
-  const inner = new THREE.Mesh(new THREE.RingGeometry(0.92, 0.98, 48), goldMat);
-  for (const m of [ring, inner]) { m.rotation.x = -Math.PI / 2; m.renderOrder = 1; parent.add(m); }
+/** Glowing ground shadow disc + phase halo ring, pinned to the deck under the rider. */
+function groundDisc(parent: THREE.Group) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const fade = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+  fade.addColorStop(0, 'rgba(20,16,24,.55)'); fade.addColorStop(0.55, 'rgba(20,16,24,.22)'); fade.addColorStop(1, 'rgba(20,16,24,0)');
+  ctx.fillStyle = fade; ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const shadowMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const shadow = part(parent, new THREE.PlaneGeometry(1.3, 2.3), shadowMat, [0, 0, 0], [-Math.PI / 2, 0, 0], false);
+  const ringMat = new THREE.MeshBasicMaterial({ color: PHASE_COLOR.SIGNAL.clone(), transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+  const ring = part(parent, new THREE.RingGeometry(0.86, 0.94, 56).scale(0.8, 1.3, 1), ringMat, [0, 0, 0], [-Math.PI / 2, 0, 0], false);
+  shadow.renderOrder = ring.renderOrder = 1;
   let pulse = 0, wasGrounded = true;
-  return (t: number, pose: HeroPose, w: StateWeights, altitude: number) => {
-    // A ground slam re-triggers a compressive pulse.
-    if (pose.grounded && !wasGrounded && pose.squashY < 0.75) pulse = 1;
+  return (t: number, pose: HeroPose, w: Weights, altitude: number, color: THREE.Color) => {
+    if (pose.grounded && !wasGrounded && pose.squashY < 0.8) pulse = 1;
     wasGrounded = pose.grounded;
-    pulse = Math.max(0, pulse - w.dt * 3.2);
-    const y = 0.045 - altitude;
-    ring.position.y = y;
-    inner.position.y = y + 0.004;
-    const s = (0.92 + 0.04 * Math.sin(t * 5)) * (1 - 0.12 * pulse) + 0.5 * pulse * (1 - pulse) * 2;
+    pulse = Math.max(0, pulse - w.dt * 3);
+    const y = 0.03 - altitude;
+    shadow.position.y = y;
+    ring.position.y = y + 0.004;
+    const near = Math.max(0, 1 - altitude * 0.32);
+    shadowMat.opacity = near;
+    shadow.scale.setScalar(1 + Math.min(1, altitude * 0.12));
+    const s = 1 + 0.04 * Math.sin(t * 5) + 0.6 * pulse * (1 - pulse) * 2 + 0.12 * w.low;
     ring.scale.setScalar(s);
-    inner.scale.setScalar(s);
-    const fade = Math.max(0, 1 - altitude * 0.5);
-    inkMat.opacity = (0.5 * w.low + 0.3 * pulse) * fade;
-    goldMat.opacity = Math.min(1, 0.85 * w.low + 0.8 * pulse) * fade;
+    ringMat.color.copy(color).multiplyScalar(1.4 + 0.8 * pulse);
+    ringMat.opacity = (0.35 + 0.35 * w.low + 0.5 * pulse) * near;
+  };
+}
+
+/** Up to four orbiting bit-nodes tracking cleared bus gates. */
+function bitNodes(parent: THREE.Group) {
+  const geo = new THREE.OctahedronGeometry(0.075, 0);
+  const halo = glowTex();
+  const nodes = [0, 1, 2, 3].map(() => {
+    const mat = new THREE.MeshBasicMaterial({ color: PHASE_COLOR.SIGNAL.clone().multiplyScalar(2.6) });
+    const m = part(parent, geo, mat, [0, 0, 0], undefined, false);
+    const spriteMat = new THREE.SpriteMaterial({ map: halo, color: PHASE_COLOR.SIGNAL.clone(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    const sprite = new THREE.Sprite(spriteMat);
+    sprite.scale.setScalar(0.5);
+    m.add(sprite);
+    m.visible = false;
+    return { m, mat, spriteMat, show: 0 };
+  });
+  const lime = new THREE.Color('#b9ff39'), gold = new THREE.Color('#ffcf73');
+  return (t: number, pose: HeroPose, dt: number) => {
+    const count = Math.max(0, Math.min(4, pose.nodes ?? 0)), bits = pose.nodeBits ?? 0;
+    nodes.forEach((n, i) => {
+      n.show = THREE.MathUtils.damp(n.show, i < count ? 1 : 0, 6, dt);
+      n.m.visible = n.show > 0.02;
+      if (!n.m.visible) return;
+      const a = t * 1.6 + i * Math.PI / 2;
+      n.m.position.set(Math.cos(a) * 0.95, 1.0 + 0.16 * Math.sin(t * 2.2 + i * 1.7), Math.sin(a) * 0.95);
+      n.m.rotation.set(t * 3, t * 2 + i, 0);
+      n.m.scale.setScalar(n.show * (1 + 0.15 * Math.sin(t * 6 + i)));
+      const c = (bits >> i) & 1 ? lime : gold;
+      n.mat.color.copy(c).multiplyScalar(2.6);
+      n.spriteMat.color.copy(c);
+    });
   };
 }
 
 export function buildHero(): Hero {
   const group = new THREE.Group();
-  const rig = discRider();
-  group.add(rig.root);
-  const shadowMesh = shadow(group, 2.1);
-  const updateWake = wake(joint(group));
+  group.name = 'hero';
+  const lean = joint(group);
+  const model = joint(lean, [0, 0, 0], [0, Math.PI, 0]);
+  const carve = joint(model);
+  const { board, rim, flames, flameMat, under } = buildBoard(carve);
+  const rider = buildRider(carve);
+  const updateScarf = scarf(carve);
+  const updateWake = wake(joint(group, [0, -0.05, 0]));
   const updateAura = speedAura(group);
-  const updateGround = groundRing(group);
-  const w: StateWeights = { high: 1, low: 0, clock: 0, speed: 0, dt: 0 };
+  const updateGround = groundDisc(group);
+  const updateNodes = bitNodes(group);
+
+  const w: Weights = { high: 1, low: 0, clock: 0, speed: 0, air: 0, dt: 0 };
+  const color = PHASE_COLOR.SIGNAL.clone();
+  const feet = [new THREE.Vector3(0.02, 0.1, 0.36), new THREE.Vector3(0.02, 0.1, -0.38)];
+  const footYaw = [Math.PI / 2 - 0.38, Math.PI / 2 + 0.12];
+  const hip = new THREE.Vector3(), hipJ = new THREE.Vector3(), knee = new THREE.Vector3(), ankle = new THREE.Vector3();
+  const poleFront = new THREE.Vector3(1, 0.1, 0.6).normalize(), poleRear = new THREE.Vector3(1, 0.1, -0.45).normalize();
+  const tgt = new THREE.Vector3(), elbow = new THREE.Vector3(), wrist = new THREE.Vector3(), pole = new THREE.Vector3(), anchor = new THREE.Vector3();
+  const handFront = new THREE.Vector3(), handRear = new THREE.Vector3();
+  const qTorso = new THREE.Quaternion(), qCarve = new THREE.Quaternion(), qHead = new THREE.Quaternion(), eHead = new THREE.Euler();
   let last = -1;
+  let crouchS = 0.2;
+
   return {
     group,
     update(t, pose, groundY) {
       const dt = last < 0 ? 0 : Math.min(0.1, Math.max(0, t - last));
       last = t;
-      // ~120 ms cross-fade between morph silhouettes.
       w.dt = dt;
-      w.high = THREE.MathUtils.damp(w.high, pose.phase === 'SIGNAL' ? 1 : 0, 16, dt);
-      w.low = THREE.MathUtils.damp(w.low, pose.phase === 'GROUND' ? 1 : 0, 16, dt);
-      w.clock = THREE.MathUtils.damp(w.clock, pose.phase === 'CLOCK' ? 1 : 0, 16, dt);
+      w.high = THREE.MathUtils.damp(w.high, pose.phase === 'SIGNAL' ? 1 : 0, 14, dt);
+      w.low = THREE.MathUtils.damp(w.low, pose.phase === 'GROUND' ? 1 : 0, 14, dt);
+      w.clock = THREE.MathUtils.damp(w.clock, pose.phase === 'CLOCK' ? 1 : 0, 14, dt);
       const sum = w.high + w.low + w.clock || 1;
       w.high /= sum; w.low /= sum; w.clock /= sum;
-      w.speed = THREE.MathUtils.damp(w.speed, Math.min(1, pose.speed / 19), 6, dt);
-      rig.animate(t, pose, w);
+      w.speed = THREE.MathUtils.damp(w.speed, Math.min(1, pose.speed / 22), 6, dt);
+      w.air = THREE.MathUtils.damp(w.air, pose.grounded ? 0 : 1, 9, dt);
+      color.setRGB(0, 0, 0);
+      for (const [c, k] of [[PHASE_COLOR.SIGNAL, w.high], [PHASE_COLOR.GROUND, w.low], [PHASE_COLOR.CLOCK, w.clock]] as const) color.r += c.r * k, color.g += c.g * k, color.b += c.b * k;
+
+      // Carve bank (group space) + nose pitch with speed; the board leans a touch further than the body.
+      lean.rotation.z = THREE.MathUtils.damp(lean.rotation.z, pose.leanAngle * 1.25, 10, dt);
+      lean.rotation.x = -0.04 * w.speed + 0.08 * w.air;
+      const bob = 0.02 * Math.sin(t * (3 + 3 * w.clock)) * (1 - w.air);
+      carve.position.y = bob + 0.05 * w.high * (0.5 + 0.5 * Math.sin(t * 2.4)) - 0.03 * w.low;
+      board.rotation.z = -pose.leanAngle * 0.2;
+
+      // Athletic crouch: GROUND sits low, CLOCK pumps, landings compress, air extends.
+      const pump = w.clock * (0.5 + 0.5 * Math.sin(t * (6 + 4 * w.speed)));
+      const target = 0.34 + 0.2 * w.low + 0.32 * w.clock + 0.12 * pump + Math.max(0, 1 - pose.squashY) * 1.6 - Math.max(0, pose.squashY - 1) * 1.2 - 0.08 * w.air + 0.08 * w.speed;
+      crouchS = THREE.MathUtils.damp(crouchS, THREE.MathUtils.clamp(target, -0.1, 0.85), 12, dt);
+      const c = crouchS;
+      hip.set(-0.07 + 0.13 * c, 0.97 - 0.4 * c, -0.01 + 0.03 * w.clock);
+      rider.pelvis.position.copy(hip);
+      rider.pelvis.rotation.set(0, Math.PI / 2 - 0.26, -0.1 * pose.leanAngle);
+      rider.torso.rotation.set(0.22 + 0.42 * c + 0.12 * w.clock, -0.36 + 0.1 * Math.sin(t * 1.7) * (1 - w.clock), -0.05 + 0.5 * pose.leanAngle);
+      rider.torso.scale.set(1, 1 + (pose.squashY - 1) * 0.4, 1);
+      // Head: re-aim along travel, counter the torso pitch so the visor holds the line.
+      rider.torso.updateWorldMatrix(true, false);
+      rider.torso.getWorldQuaternion(qTorso);
+      carve.getWorldQuaternion(qCarve);
+      qHead.setFromEuler(eHead.set(0.1 + 0.05 * w.clock, 0.2 * pose.leanAngle + 0.06 * Math.sin(t * 1.3), -0.4 * pose.leanAngle, 'YXZ'));
+      rider.head.quaternion.copy(qTorso.invert()).multiply(qCarve).multiply(qHead);
+
+      // Legs (body space).
+      for (let i = 0; i < 2; i++) {
+        const leg = rider.legs[i];
+        hipJ.set(i === 0 ? -0.105 : 0.105, -0.05, 0).applyAxisAngle(UP, rider.pelvis.rotation.y).add(hip);
+        ankle.copy(feet[i]);
+        solveIK(hipJ, ankle, 0.45, 0.43, i === 0 ? poleFront : poleRear, knee);
+        leg.thigh.aim(hipJ, knee);
+        leg.shin.aim(knee, ankle);
+        leg.knee.position.copy(knee);
+        leg.cuff.position.copy(ankle).y += 0.03;
+        leg.shoe.position.set(ankle.x - 0.02, 0.0, ankle.z);
+        leg.shoe.rotation.y = footYaw[i];
+      }
+
+      // Arms (torso space): front reaches ahead & low; rear bent back/up; air opens both for balance.
+      const breathe = Math.sin(t * 2.6);
+      handFront.set(0.22 + 0.18 * w.air, 1.0 + 0.48 * w.air - 0.16 * w.clock - 0.2 * c + 0.03 * breathe, 0.62 - 0.1 * w.clock);
+      handRear.set(-0.02 + 0.2 * w.air, 1.34 + 0.24 * w.air - 0.28 * w.clock - 0.12 * c - 0.03 * breathe, -0.56 - 0.12 * w.air);
+      rider.body.updateWorldMatrix(true, false);
+      rider.torso.updateWorldMatrix(true, false);
+      for (let i = 0; i < 2; i++) {
+        const arm = rider.arms[i];
+        const shoulder = rider.shoulders[i];
+        // Front arm = torso -x (leading shoulder).
+        tgt.copy(i === 0 ? handFront : handRear);
+        rider.body.localToWorld(tgt);
+        rider.torso.worldToLocal(tgt);
+        pole.set(i === 0 ? -0.35 : 0.35, -1, i === 0 ? -0.1 : -0.55).normalize();
+        solveIK(shoulder, tgt, 0.29, 0.27, pole, elbow);
+        wrist.copy(elbow).add(tgt.clone().sub(elbow).normalize().multiplyScalar(0.27));
+        arm.upper.aim(shoulder, elbow);
+        arm.fore.aim(elbow, wrist);
+        arm.elbow.position.copy(elbow);
+        arm.hand.position.copy(wrist);
+        arm.hand.quaternion.copy(arm.fore.mesh.quaternion);
+        arm.cuff.position.copy(elbow).lerp(wrist, 0.86);
+        arm.cuff.quaternion.copy(arm.fore.mesh.quaternion);
+        arm.cuff.rotateX(Math.PI / 2);
+      }
+
+      // Scarf anchored at the nape (carve space).
+      rider.head.getWorldPosition(anchor);
+      carve.worldToLocal(anchor);
+      anchor.y -= 0.12; anchor.z -= 0.08;
+      updateScarf(anchor, t, w.speed, w.clock * (0.5 + 0.5 * w.speed));
+
+      // Board glow: rim + under-glow + thrusters track phase.
+      rim.color.copy(color).multiplyScalar(2.2 + 0.8 * w.clock * w.speed + 0.4 * Math.sin(t * 8) * w.clock);
+      under.color.copy(color).multiplyScalar(0.9 + 0.5 * w.speed);
+      under.opacity = 0.55 + 0.3 * w.speed;
+      flameMat.color.copy(color).lerp(PHASE_COLOR.CLOCK, pose.boosting ? 0.6 : 0).multiplyScalar(2.6);
+      const thrust = 0.25 + 0.75 * w.speed + (pose.boosting ? 0.9 : 0);
+      for (const f of flames) f.scale.set(1 + 0.2 * Math.sin(t * 40), thrust * (0.9 + 0.2 * Math.sin(t * 33)), 1);
+
       const altitude = Math.max(0, group.position.y - groundY);
-      shadowMesh.position.y = 0.035 - altitude;
-      shadowMesh.material.opacity = Math.max(0, 1 - altitude * 0.37);
-      updateWake(t, pose, w);
+      updateWake(t, pose, color);
       updateAura(t, w);
-      updateGround(t, pose, w, altitude);
+      updateGround(t, pose, w, altitude, color);
+      updateNodes(t, pose, dt);
     },
   };
 }
