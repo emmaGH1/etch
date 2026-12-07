@@ -805,6 +805,71 @@ export function waferTex(): THREE.CanvasTexture {
   return toTex(c);
 }
 
+export type LogicGateKind = 'NOT' | 'NAND' | 'STEP' | 'XOR' | 'ADD' | 'ALU';
+
+/**
+ * Dark anodized architectural silicon skyway deck: machined obsidian-slate slabs, ink panel seams,
+ * and inlaid copper-gold PCB bus traces + glowing micro-vias (1 tile ≈ 9 m).
+ */
+export function siliconDeckTex(): THREE.CanvasTexture {
+  const W = 512;
+  const [c, ctx] = cnv(W, W);
+  const r = rng(109);
+  const bg = ctx.createLinearGradient(0, 0, W, 0);
+  bg.addColorStop(0, '#18202b');
+  bg.addColorStop(0.5, '#222d3c');
+  bg.addColorStop(1, '#18202b');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, W);
+
+  for (let i = 0; i < 65; i++) {
+    wrapBlob(ctx, W, W, r() * W, r() * W, 28 + r() * 110, r() < 0.5 ? 'rgba(9,13,18,0.16)' : 'rgba(66,92,124,0.09)');
+  }
+  // Machined wafer brushing lines along the track travel axis
+  for (let i = 0; i < 480; i++) {
+    ctx.fillStyle = r() < 0.5 ? 'rgba(255,255,255,0.028)' : 'rgba(6,10,14,0.065)';
+    ctx.fillRect(r() * W, r() * W, 1.4, 24 + r() * 110);
+  }
+  // Subtle micro-grid etched inside each silicon tile
+  ctx.strokeStyle = 'rgba(102, 251, 216, 0.065)';
+  ctx.lineWidth = 1;
+  for (let p = 64; p < W; p += 64) {
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, W); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
+  }
+  // Etched copper-gold PCB bus traces + vias along lane rails
+  for (const [laneX, dir] of [[W * 0.14, 1], [W * 0.24, -1], [W * 0.76, 1], [W * 0.86, -1]] as const) {
+    ctx.strokeStyle = 'rgba(214, 134, 62, 0.42)';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(laneX, 0);
+    ctx.lineTo(laneX, W * 0.34);
+    ctx.lineTo(laneX + dir * 20, W * 0.43);
+    ctx.lineTo(laneX + dir * 20, W * 0.72);
+    ctx.lineTo(laneX, W * 0.81);
+    ctx.lineTo(laneX, W);
+    ctx.stroke();
+    for (const [vy, lit] of [[W * 0.24, false], [W * 0.58, true], [W * 0.9, false]] as const) {
+      const vx = vy > W * 0.4 && vy < W * 0.76 ? laneX + dir * 20 : laneX;
+      ctx.fillStyle = '#d9963e';
+      ctx.beginPath(); ctx.arc(vx, vy, 5.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = lit ? '#b9ff39' : '#fff0c2';
+      ctx.beginPath(); ctx.arc(vx, vy, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // Slab expansion joints: crisp ink grooves + subtle slate bevel edge
+  ctx.fillStyle = '#090c11';
+  for (const p of [0, W / 3, (2 * W) / 3]) ctx.fillRect(p, 0, 3, W);
+  for (const p of [0, W / 2]) ctx.fillRect(0, p, W, 3);
+  ctx.fillStyle = 'rgba(130, 168, 206, 0.22)';
+  for (const p of [0, W / 3, (2 * W) / 3]) ctx.fillRect(p + 3, 0, 1, W);
+  for (const p of [0, W / 2]) ctx.fillRect(0, p + 3, W, 1);
+  grain(ctx, W, W, 10, 113);
+  return toTex(c);
+}
+
 /**
  * Crisp graphic hardware billboard: obsidian plate, brushed-gold + ink keylines, bold accent bar and shadowed lettering.
  * Returned texture is unique; callers own disposal.
@@ -831,6 +896,85 @@ export function labelTex(title: string, sub: string, accent: string, opts: { w?:
     ctx.font = `700 ${Math.round(H * 0.21)}px "JetBrains Mono", monospace`;
     ctx.fillText(sub, cx, H * 0.77, W - 64);
   }
+  const t = toTex(c, { repeat: false });
+  t.anisotropy = 8;
+  return t;
+}
+
+/**
+ * Diegetic logic-gate overhead marquee: draws an IEEE logic symbol schematic + live truth-table equation.
+ */
+export function gateMarqueeTex(
+  title: string,
+  gateKind: LogicGateKind,
+  formula: string,
+  sub: string,
+  accent: string,
+  w = 1024,
+  h = 160,
+): THREE.CanvasTexture {
+  const [c, ctx] = cnv(w, h);
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, '#141c26'); g.addColorStop(1, '#090d13');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#05070a'; ctx.lineWidth = 10; ctx.strokeRect(3, 3, w - 6, h - 6);
+  ctx.strokeStyle = '#d9b85e'; ctx.lineWidth = 4; ctx.strokeRect(8, 8, w - 16, h - 16);
+  ctx.fillStyle = accent; ctx.fillRect(14, 14, w - 28, Math.max(8, Math.round(h * 0.06)));
+
+  // Left IEEE gate symbol schematic bay
+  const bx = 26, by = 28, bw = 152, bh = h - 46;
+  ctx.fillStyle = 'rgba(11, 16, 23, 0.9)';
+  rrect(ctx, bx, by, bw, bh, 8); ctx.fill();
+  ctx.strokeStyle = accent; ctx.lineWidth = 3; rrect(ctx, bx, by, bw, bh, 8); ctx.stroke();
+
+  const sx = bx + bw * 0.5, sy = by + bh * 0.5;
+  ctx.strokeStyle = '#f7f6f2'; ctx.fillStyle = accent; ctx.lineWidth = 4.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (gateKind === 'NOT') {
+    ctx.beginPath(); ctx.moveTo(sx - 44, sy); ctx.lineTo(sx - 22, sy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx - 22, sy - 24); ctx.lineTo(sx + 18, sy); ctx.lineTo(sx - 22, sy + 24); ctx.closePath();
+    ctx.fillStyle = 'rgba(185,255,57,0.2)'; ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx + 25, sy, 6.5, 0, Math.PI * 2); ctx.fillStyle = accent; ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx + 32, sy); ctx.lineTo(sx + 48, sy); ctx.stroke();
+  } else if (gateKind === 'NAND') {
+    ctx.beginPath(); ctx.moveTo(sx - 44, sy - 12); ctx.lineTo(sx - 20, sy - 12); ctx.moveTo(sx - 44, sy + 12); ctx.lineTo(sx - 20, sy + 12); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx - 20, sy - 24); ctx.lineTo(sx, sy - 24); ctx.arc(sx, sy, 24, -Math.PI / 2, Math.PI / 2); ctx.lineTo(sx - 20, sy + 24); ctx.closePath();
+    ctx.fillStyle = 'rgba(102,251,216,0.18)'; ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx + 31, sy, 6.5, 0, Math.PI * 2); ctx.fillStyle = accent; ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx + 38, sy); ctx.lineTo(sx + 50, sy); ctx.stroke();
+  } else if (gateKind === 'STEP') {
+    ctx.fillStyle = 'rgba(102,251,216,0.16)';
+    ctx.fillRect(sx - 28, sy - 26, 56, 52); ctx.strokeRect(sx - 28, sy - 26, 56, 52);
+    ctx.beginPath(); ctx.moveTo(sx - 28, sy + 6); ctx.lineTo(sx - 15, sy + 14); ctx.lineTo(sx - 28, sy + 22); ctx.stroke();
+    ctx.fillStyle = accent; ctx.font = '700 20px "JetBrains Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('CLK', sx + 4, sy);
+  } else if (gateKind === 'XOR') {
+    ctx.beginPath(); ctx.moveTo(sx - 32, sy - 24); ctx.quadraticCurveTo(sx - 18, sy, sx - 32, sy + 24); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx - 21, sy - 24); ctx.quadraticCurveTo(sx - 7, sy, sx - 21, sy + 24);
+    ctx.quadraticCurveTo(sx + 16, sy + 24, sx + 34, sy); ctx.quadraticCurveTo(sx + 16, sy - 24, sx - 21, sy - 24);
+    ctx.fillStyle = 'rgba(255,207,115,0.2)'; ctx.fill(); ctx.stroke();
+  } else if (gateKind === 'ADD') {
+    ctx.beginPath(); ctx.moveTo(sx - 30, sy - 26); ctx.lineTo(sx + 30, sy - 14); ctx.lineTo(sx + 30, sy + 14); ctx.lineTo(sx - 30, sy + 26); ctx.closePath();
+    ctx.fillStyle = 'rgba(185,255,57,0.2)'; ctx.fill(); ctx.stroke();
+    ctx.fillStyle = accent; ctx.font = '700 28px "JetBrains Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('+', sx, sy + 1);
+  } else {
+    drawXMark(ctx, sx - 22, sy - 17, 11, accent, { bars: true, barAlpha: [1, 0.7] });
+  }
+
+  // Right text stack: gate title + large logic formula + subtitle
+  const tx = bx + bw + 26, maxW = w - tx - 28;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.font = `700 ${Math.round(h * 0.25)}px "Space Grotesk", sans-serif`;
+  ctx.fillStyle = '#05070a'; ctx.fillText(title, tx, h * 0.31 + 2, maxW);
+  ctx.fillStyle = '#fbf8ef'; ctx.fillText(title, tx, h * 0.31, maxW);
+
+  ctx.font = `700 ${Math.round(h * 0.27)}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#05070a'; ctx.fillText(formula, tx, h * 0.61 + 2, maxW);
+  ctx.fillStyle = accent; ctx.fillText(formula, tx, h * 0.61, maxW);
+
+  ctx.font = `600 ${Math.round(h * 0.145)}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#aab7c2'; ctx.fillText(sub, tx, h * 0.85, maxW);
+
   const t = toTex(c, { repeat: false });
   t.anisotropy = 8;
   return t;

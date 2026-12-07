@@ -76,7 +76,7 @@ async function boot() {
   renderer.setClearColor(HAZE);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(HAZE, 130, 680);
+  scene.fog = new THREE.Fog(HAZE, 195, 840);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const room = new RoomEnvironment();
   warmRoom(room);
@@ -95,7 +95,7 @@ async function boot() {
   sun.shadow.bias = -0.00035;
   sun.shadow.normalBias = 0.045;
   sun.shadow.radius = 2.5;
-  scene.add(sun, sun.target, new THREE.HemisphereLight('#d4ebff', '#caa47c', 0.38));
+  scene.add(sun, sun.target, new THREE.HemisphereLight('#c8e8ff', '#5d8a96', 0.44));
 
   const sky = makeSky(), sea = makeSea(tier === 'low');
   scene.add(sky, sea.mesh, makeCoast(sea.uniforms.uTime), makeClouds());

@@ -97,9 +97,33 @@ h1 { display: flex; flex-direction: column; margin: 16px 0 0; }
 .play:disabled::after { animation: none; display: none; }
 .title-card.loading .play span::after { content: '…'; }
 
-/* Chip selector: quiet strip below PLAY. */
-.picker { padding: 12px 26px 14px 32px; background: rgba(243,239,228,0.035); border-top: 2px solid var(--ink); opacity: 0.9; transition: opacity .2s; }
-.picker:hover, .picker:focus-within { opacity: 1; }
+/* Chip drawer: one quiet row under PLAY; the dev picker slides out only on demand.
+   ::details-content stays rendered (clipped to 0 height) so the collapse animates and the controls stay focusable;
+   focusing one opens the drawer (hud.ts). Browsers without ::details-content fall back to the native collapse. */
+.chip-drawer { position: relative; border-top: 2px solid var(--ink); background: rgba(243,239,228,0.03); interpolate-size: allow-keywords; transition: background .2s; }
+.chip-drawer[open] { background: rgba(9,11,16,0.42); }
+@supports selector(::details-content) {
+  .chip-drawer::details-content { display: block; content-visibility: visible; height: 0; overflow: clip; transition: height .3s cubic-bezier(.2,.8,.2,1); }
+  .chip-drawer[open]::details-content { height: auto; }
+}
+.chip-summary { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 22px 0 32px; list-style: none; cursor: pointer;
+  font: 700 10px var(--mono); letter-spacing: 0.16em; color: var(--muted); }
+.chip-summary::-webkit-details-marker { display: none; }
+.chip-summary:focus-visible { outline-offset: -4px; }
+.chip-dot { flex: none; width: 7px; height: 7px; background: var(--acid); box-shadow: 0 0 8px var(--acid); transform: skewX(var(--skew)); }
+[data-chip-drawer][data-loading='true'] .chip-dot { background: var(--gold); box-shadow: 0 0 8px var(--gold); animation: blink .45s steps(2) infinite; }
+[data-chip-drawer][data-error='true'] .chip-dot { background: var(--red); box-shadow: 0 0 8px var(--red); }
+.chip-sum-label { flex: none; }
+[data-chip-pill] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 8px; font: 700 10.5px/1.2 var(--mono); letter-spacing: 0.05em;
+  color: var(--cream); background: rgba(9,11,16,0.55); border: 1px solid rgba(185,255,57,0.32); }
+[data-chip-drawer][data-loading='true'] [data-chip-pill] { color: var(--gold); border-color: rgba(255,212,71,0.4); }
+[data-chip-drawer][data-error='true'] [data-chip-pill] { border-color: rgba(255,61,94,0.5); }
+[data-chip-toggle] { flex: none; margin-left: auto; font: 700 9.5px var(--mono); letter-spacing: 0.12em; color: var(--acid); opacity: 0.7; transition: opacity .15s, translate .15s; }
+.chip-summary:hover [data-chip-toggle] { opacity: 1; translate: 0 1px; }
+[data-chip-drawer][open] .chip-summary { color: var(--acid); }
+[data-chip-drawer][open] [data-chip-toggle] { opacity: 1; color: var(--cream); }
+[data-chip-drawer][open] .chip-summary:hover [data-chip-toggle] { translate: 0 -1px; }
+.picker { padding: 2px 22px 14px 32px; }
 .picker-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px; font: 700 10px var(--mono); color: var(--muted); letter-spacing: 0.16em; }
 .spec { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border: 1px solid rgba(185,255,57,0.35); color: var(--cream); font: 700 10px var(--mono); letter-spacing: 0.02em; white-space: nowrap; }
 .spec b { color: var(--acid); font-weight: 700; margin-right: 1px; }
@@ -184,6 +208,25 @@ select option { background: #182229; color: var(--cream); }
 .gate-guide b { font: 700 10.5px var(--mono); letter-spacing: 0.08em; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gate-action { font: 700 17px/1.15 var(--sans); letter-spacing: 0.03em; white-space: nowrap; }
 .gate-guide small { font: 700 10.5px var(--mono); letter-spacing: 0.04em; color: var(--gold); }
+/* Live truth-table readout: the call this phase makes and what the chip returns. */
+.gate-eq { display: inline-flex; align-items: center; gap: 0.5em; min-width: 0; margin: 2px 0 1px; padding: 2px 9px; white-space: nowrap; overflow: hidden;
+  font: 700 11px/1.3 var(--mono); letter-spacing: 0.02em; font-variant-numeric: tabular-nums;
+  background: rgba(9,11,16,0.86); color: var(--cream); border: 1px solid rgba(243,239,228,0.14); box-shadow: inset 3px 0 0 var(--eq, var(--muted)); }
+.gate-eq:empty { display: none; }
+.gate-eq span { min-width: 0; }
+.gate-eq .eq-in { color: #dfe6ea; overflow: hidden; text-overflow: ellipsis; }
+.gate-eq .eq-arrow { color: var(--muted); }
+.gate-eq .eq-out { color: var(--eq, var(--cream)); }
+.gate-eq[data-tone='pass'], .gate-eq[data-tone='core'] { --eq: var(--acid); }
+.gate-eq[data-tone='fail'] { --eq: var(--coral); }
+.gate-eq[data-tone='probe'] { --eq: var(--gold); }
+.gate-eq[data-tone='scan'] { --eq: var(--cyan); }
+.gate-eq[data-tone='cut'] { --eq: #ff8da0; }
+.gate-guide[data-match='ready'] .gate-eq { border-color: var(--ink); }
+.gate-guide[data-match='switch'] .gate-eq { border-color: rgba(255,107,74,0.55); background: rgba(9,11,16,0.9); }
+.gate-guide[data-match='switch'] .gate-eq .eq-in { color: #ffd9c9; }
+.gate-guide[data-match='scan'] .gate-eq { border-color: rgba(102,251,216,0.4); animation: visor 0.6s steps(2) infinite; }
+.rpc-cut .gate-guide:not([data-match='scan']) .gate-eq { border-color: rgba(255,61,94,0.55); }
 .gate-guide kbd { display: inline-grid; place-items: center; min-width: 1.45em; height: 1.45em; margin: 0 0.12em; padding: 0 0.25em; vertical-align: 0.08em;
   font: 700 0.85em/1 var(--mono); background: var(--cream); color: var(--ink); border: 2px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); }
 .gate-guide[data-match='ready'] { background: var(--acid); color: var(--ink); }
@@ -344,7 +387,10 @@ html[data-gfx=low] .play, html[data-gfx=low] .play::after { animation: none; }
   .hook { font-size: 11.5px; margin: 6px 0 11px; }
   .play { min-height: 46px; font-size: 22px; padding: 0 16px 0 20px; box-shadow: 4px 4px 0 var(--ink); }
   .play i { font-size: 19px; }
-  .picker { padding: 8px 18px 8px 22px; }
+  .chip-summary { min-height: 36px; gap: 7px; padding: 0 14px 0 22px; font-size: 9px; }
+  [data-chip-pill] { padding: 2px 6px; font-size: 9.5px; }
+  [data-chip-toggle] { font-size: 8.5px; }
+  .picker { padding: 0 18px 8px 22px; }
   .picker-head { margin-bottom: 5px; font-size: 9px; }
   .spec { font-size: 9px; padding: 1px 5px; }
   .title-card select, .chip-input input, .chip-input button { height: 31px; min-height: 31px; font-size: 11px; }
@@ -376,6 +422,7 @@ html[data-gfx=low] .play, html[data-gfx=low] .play::after { animation: none; }
   .gate-guide b { font-size: 9px; }
   .gate-action { font-size: 13px; }
   .gate-guide small { font-size: 9px; }
+  .gate-eq { margin: 1px 0; padding: 1px 7px; font-size: 9px; line-height: 1.25; }
   .gate-guide[data-match='switch'] { min-width: 0; padding: 4px 14px 5px; transform: translateX(-50%) skewX(-8deg) scale(1.04); }
   .gate-guide[data-match='switch'] .gate-action { font-size: 15px; }
   .gate-guide[data-match='scan'] .gate-action { font-size: 12px; }

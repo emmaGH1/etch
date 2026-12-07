@@ -7,8 +7,8 @@ import { createUberToonMaterial } from './shaders/uberToon';
 import { GAP_END, GAP_START, RELAY_S, sampleSweeper, SiliconTrack, TRACK_LENGTH, type TrackSample } from './track';
 import { PHASES, type GameHudState, type GateLane, type GateSpec } from './types';
 import {
-  balloonTex, brushedTex, chevronTex, creamBrickTex, fabEmblemTex, foamTex, glowTex, goldCircuitTex, labelTex,
-  rampMuralTex, runwayTex, sandTex, tealTileTex, terracottaTex, travertineTex, waferTex,
+  balloonTex, brushedTex, chevronTex, creamBrickTex, fabEmblemTex, foamTex, gateMarqueeTex, glowTex, goldCircuitTex, labelTex,
+  type LogicGateKind, rampMuralTex, runwayTex, sandTex, siliconDeckTex, tealTileTex, terracottaTex, travertineTex, waferTex,
 } from './textures';
 
 /**
@@ -38,7 +38,7 @@ function makeShared() {
   const circuit = goldCircuitTex();
   const MURAL = rampMuralTex(22, 5.2 * Math.PI / 2);
   const s = {
-    deck: std({ map: trav, color: '#ece0cc', roughness: 0.72, metalness: 0, envMapIntensity: 0.5 }),
+    deck: std({ map: siliconDeckTex(), roughness: 0.48, metalness: 0.22, envMapIntensity: 0.65 }),
     stone: std({ map: trav, color: '#fbf1dd', roughness: 0.84, envMapIntensity: 0.5 }),
     stoneWarm: std({ map: trav, color: '#e2bf94', roughness: 0.9, envMapIntensity: 0.45 }),
     copper: std({ map: copperMap, color: '#d79a74', metalness: 0.9, roughness: 0.34 }),
@@ -176,6 +176,12 @@ const extrude = (shape: THREE.Shape, depth: number, bevel = 0.06) => {
 function signPlane(parent: THREE.Object3D, title: string, sub: string, accent: string, w: number, h: number, p: V3, ry = 0, align: 'center' | 'left' = 'center') {
   const tw = 1024, th = Math.max(32, Math.round(tw * h / w));
   const map = labelTex(title, sub, accent, { w: tw, h: th, align });
+  return mesh(parent, new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map, color: hdr('#ffffff', 1.05) }), p, [0, ry, 0]);
+}
+
+function gateMarqueePlane(parent: THREE.Object3D, title: string, kind: LogicGateKind, formula: string, sub: string, accent: string, w: number, h: number, p: V3, ry = 0) {
+  const tw = 1024, th = Math.max(64, Math.round(tw * h / w));
+  const map = gateMarqueeTex(title, kind, formula, sub, accent, tw, th);
   return mesh(parent, new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map, color: hdr('#ffffff', 1.05) }), p, [0, ry, 0]);
 }
 
@@ -418,6 +424,7 @@ export class CourseView {
       mesh(root, sweep(t, a, b, railL, { uScale: 0.5, vScale: 6 }), S.copper);
       mesh(root, sweep(t, a, b, railR, { uScale: 0.5, vScale: 6 }), S.copper);
       mesh(root, sweep(t, a, b, fascia, { uScale: 4, vScale: 4 }), S.stoneWarm);
+      for (const o of [-4.48, 4.48]) mesh(root, sweep(t, a, b, [[o - 0.055, 0.008], [o + 0.055, 0.008]], { step: 2 }), S.obsidian);
       for (const o of [-4.18, 4.18]) mesh(root, sweep(t, a, b, [[o - 0.05, 0.008], [o + 0.05, 0.008]], { step: 2 }), S.gold);
     }
     for (const [a, b] of [[0.5, 241], [285, TRACK_LENGTH - 0.5]]) {
@@ -712,15 +719,31 @@ export class CourseView {
     const S = shared(), g = frameGroup(this.track, TRACK_LENGTH);
     this.group.add(g);
     const deckY = g.position.y;
-    // Plaza
-    const top = new THREE.PlaneGeometry(46, 50).rotateX(-Math.PI / 2);
-    const uv = top.getAttribute('uv');
+    // Terraced Sanctuary Plaza: sunlit travertine perimeter step + dark silicon PCB courtyard & PCB guide channels
+    const topStone = new THREE.PlaneGeometry(46, 50).rotateX(-Math.PI / 2);
+    const uv = topStone.getAttribute('uv');
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 46 / 9, uv.getY(i) * 50 / 9);
-    mesh(g, top, S.deck, [0, 0.02, -23]);
+    mesh(g, topStone, S.stone, [0, 0.02, -23]);
+    const arenaDeck = new THREE.PlaneGeometry(36, 40).rotateX(-Math.PI / 2);
+    const auv = arenaDeck.getAttribute('uv');
+    for (let i = 0; i < auv.count; i++) auv.setXY(i, auv.getX(i) * 36 / 9, auv.getY(i) * 40 / 9);
+    mesh(g, arenaDeck, S.deck, [0, 0.08, -23]);
+    for (const sx of [-18.1, 18.1]) mesh(g, new THREE.BoxGeometry(0.28, 0.14, 40.4), S.gold, [sx, 0.07, -23]);
+    for (const sz of [-3, -43]) mesh(g, new THREE.BoxGeometry(36.4, 0.14, 0.28), S.gold, [0, 0.07, sz]);
+    for (const lx of [-5.2, 5.2]) mesh(g, new THREE.BoxGeometry(0.14, 0.05, 22), S.limeSoft, [lx, 0.09, -13]);
     mesh(g, new THREE.BoxGeometry(46.6, deckY + 0.6, 50.6), S.stoneWarm, [0, -(deckY + 0.6) / 2 - 0.02, -23]);
-    mesh(g, new THREE.BoxGeometry(47.2, 0.25, 51.2), S.stone, [0, -0.13, -23]);
+    mesh(g, new THREE.BoxGeometry(47.2, 0.28, 51.2), S.obsidian, [0, -0.14, -23]);
     mesh(g, new THREE.PlaneGeometry(64, 64).rotateX(-Math.PI / 2), S.foam, [0, -deckY + 0.05, -23]);
-    // Double-arch monolith facade
+
+    // Low perimeter stone planters along plaza corners so edges read crafted
+    for (const sx of [-1, 1]) {
+      for (const pz of [-13, -33]) {
+        mesh(g, rbox(1.4, 1.3, 9.2, 0.12), S.stoneWarm, [sx * 21.8, 0.65, pz]);
+        mesh(g, new THREE.BoxGeometry(0.85, 0.55, 8.4), S.moss, [sx * 21.8, 1.35, pz]);
+      }
+    }
+
+    // Double-arch monolith facade + angled copper heatsink buttresses
     const facadeZ = -3.4, depth = 4.4;
     const outer = new THREE.Shape();
     outer.moveTo(-10, 0); outer.lineTo(-4.8, 0); outer.lineTo(-4.8, 9); outer.absarc(0, 9, 4.8, Math.PI, 0, true);
@@ -729,6 +752,11 @@ export class CourseView {
     mesh(g, extrude(archShape(5.45, 4.8, 9), depth + 0.5, 0.08), S.gold, [0, 0, facadeZ]);
     mesh(g, extrude(archShape(10.55, 9.95, 17), depth + 0.3, 0.08), S.gold, [0, 0, facadeZ]);
     mesh(g, rbox(22.4, 0.9, depth + 1.6, 0.12), S.gold, [0, 0.45, facadeZ]);
+    for (const sx of [-1, 1]) {
+      mesh(g, rbox(1.6, 1.1, 7.6, 0.12), S.obsidian, [sx * 11.4, 0.55, facadeZ]);
+      mesh(g, rbox(0.85, 9.8, 1.8, 0.1), S.copper, [sx * 11.4, 5.2, facadeZ + 1.4], [0.22, 0, -sx * 0.18]);
+      mesh(g, new THREE.BoxGeometry(0.45, 5.6, 0.38), S.moss, [sx * 10.2, 11.2, facadeZ + depth * 0.52]);
+    }
     mesh(g, new THREE.PlaneGeometry(6.4, 6.4), S.emblem, [0, 19.7, facadeZ + depth / 2 + 0.34]);
     signPlane(g, 'FAB X CORE', '62 GATES · X LAYER · TAPEOUT', LIME, 8.6, 1.2, [0, 15.4, facadeZ + depth / 2 + 0.32]);
     // Sanctuary glow behind the sliding doors.
@@ -756,7 +784,8 @@ export class CourseView {
     this.globe.castShadow = true;
     const ringA = mesh(globeGroup, new THREE.TorusGeometry(4.15, 0.09, 8, 72), S.gold, [0, 0, 0], [Math.PI / 2.4, 0, 0]);
     const ringB = mesh(globeGroup, new THREE.TorusGeometry(4.45, 0.06, 8, 72), S.goldGlow, [0, 0, 0], [0, 0, Math.PI / 3]);
-    this.spinners.push({ obj: this.globe, axis: 'y', speed: 0.32 }, { obj: ringA, axis: 'z', speed: 0.24 }, { obj: ringB, axis: 'y', speed: -0.4 });
+    const ringC = mesh(globeGroup, new THREE.TorusGeometry(4.78, 0.05, 8, 72), S.limeSoft, [0, 0, 0], [Math.PI / 3.2, Math.PI / 5, 0]);
+    this.spinners.push({ obj: this.globe, axis: 'y', speed: 0.32 }, { obj: ringA, axis: 'z', speed: 0.24 }, { obj: ringB, axis: 'y', speed: -0.4 }, { obj: ringC, axis: 'x', speed: 0.2 });
     // Flanking emerald obelisks with gold pyramidions.
     this.obeliskTips = this.own(glow(GOLD, 1.4));
     for (const side of [-1, 1]) {
@@ -804,11 +833,19 @@ export class CourseView {
       for (const z of [-0.86, 0.86]) for (const dx of [-0.32, 0.32]) mesh(g, new THREE.BoxGeometry(0.07, 7.4, 0.04), S.gold, [x + dx, 4.9, z]);
       mesh(g, new THREE.BoxGeometry(0.1, 7.8, 0.34), arch, [side * 4.99, 4.7, 0]);
     }
-    mesh(g, rbox(12.9, 1.6, 1.25, 0.14), S.obsidian, [0, 8.45, 0]);
-    for (const y of [7.62, 9.27]) mesh(g, new THREE.BoxGeometry(12.95, 0.09, 1.32), S.gold, [0, y, 0]);
+    mesh(g, rbox(12.9, 1.78, 1.28, 0.14), S.obsidian, [0, 8.54, 0]);
+    for (const y of [7.63, 9.45]) mesh(g, new THREE.BoxGeometry(12.95, 0.09, 1.34), S.gold, [0, y, 0]);
     mesh(g, new THREE.BoxGeometry(10.0, 0.07, 0.3), arch, [0, 7.56, 0.45]);
-    signPlane(g, spec.title, spec.subtitle, LIME, 11.6, 1.28, [0, 8.45, 0.64]);
-    signPlane(g, spec.title, spec.subtitle, LIME, 11.6, 1.28, [0, 8.45, -0.64], Math.PI);
+    const kind: LogicGateKind = spec.index === 1 ? 'NOT' : spec.index === 2 ? 'NAND'
+      : spec.index === 3 ? (spec.method === 'step' ? 'STEP' : /XOR/i.test(spec.title) ? 'XOR' : 'NOT')
+      : spec.index === 4 ? 'ADD' : 'ALU';
+    const formula = spec.index === 1 ? 'NOT(0) ──▶ 0x01 ✓'
+      : spec.index === 2 ? 'NAND(0x01) ──▶ 0x01 ✓'
+      : spec.index === 3 ? (spec.method === 'step' ? 'CLK || · step() ──▶ 0x01 ✓' : /XOR/i.test(spec.title) ? 'XOR(1,0) ──▶ 0x01 ✓' : 'EVAL(0x01) ──▶ PASS ✓')
+      : spec.index === 4 ? 'ADD(0x07) ──▶ 0x03 · ×3 ✓'
+      : 'BUS ─[62 GATES]─▶ 0x08 AWAKE';
+    gateMarqueePlane(g, spec.title, kind, formula, spec.subtitle, LIME, 11.7, 1.48, [0, 8.54, 0.66]);
+    gateMarqueePlane(g, spec.title, kind, formula, spec.subtitle, LIME, 11.7, 1.48, [0, 8.54, -0.66], Math.PI);
 
     const beacons: GateVisual['beacons'] = [], curtains: GateVisual['curtains'] = [];
     const lanes = [...spec.lanes].sort((a, b) => a.offset - b.offset);

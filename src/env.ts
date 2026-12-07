@@ -7,15 +7,16 @@ import { brushedTex, foamTex, rng } from './textures';
 export const SUN_DIR = new THREE.Vector3(-60, 50, 26).normalize();
 /** Visual sun sits low on the western horizon (golden hour); the water glint path runs towards it. */
 export const SKY_SUN = new THREE.Vector3(-0.9, 0.14, -0.25).normalize();
-export const HAZE = new THREE.Color('#cce7f3');
+/** Crisp saturated coastal sky-azure mist so distant water & terraces stay vibrant. */
+export const HAZE = new THREE.Color('#88d1f0');
 
 export function makeSky(): THREE.Mesh {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
-      uZenith: { value: new THREE.Color('#1466d6') },
-      uMid: { value: new THREE.Color('#58c4f4') },
-      uHorizon: { value: new THREE.Color('#ffe0b4') },
-      uWarm: { value: new THREE.Color('#ffb068') },
+      uZenith: { value: new THREE.Color('#0f5fd4') },
+      uMid: { value: new THREE.Color('#4cc0f6') },
+      uHorizon: { value: new THREE.Color('#ffdeaf') },
+      uWarm: { value: new THREE.Color('#ffad66') },
       uSun: { value: SKY_SUN },
     },
     vertexShader: /* glsl */ `
@@ -181,17 +182,16 @@ function makeWaterfallMat(uTime: { value: number }) {
 }
 
 /**
- * Stylized cel-shaded grassy coastal headlands + 4 overgrown patina-teal TapeOut silicon monuments
- * dripping with moss vines and cascading waterfalls.
+ * Stylized cel-shaded 2-tier terraced coastal headlands + 4 authored beveled TapeOut silicon temple ruins
+ * with gull-wing IC pins, dark obsidian frames, moss ledges, hanging vine ribbons, and cascading waterfalls.
  */
 export function makeCoast(timeUniform: { value: number } = { value: 0 }): THREE.Group {
   const g = new THREE.Group();
   g.name = 'coast';
   const r = rng(404);
-  const strata = [new THREE.Color('#e2be8e'), new THREE.Color('#cf9f6e'), new THREE.Color('#ebcfa4'), new THREE.Color('#ba8b60')];
-  const grassBright = new THREE.Color('#53c654'), grassMid = new THREE.Color('#349d40');
+  const strata = [new THREE.Color('#d99f68'), new THREE.Color('#bd8250'), new THREE.Color('#e6bd8c'), new THREE.Color('#a76f43')];
+  const grassBright = new THREE.Color('#4ec852'), grassMid = new THREE.Color('#2d913e');
 
-  // Distant headlands + 4 closer bay islet bases for giant tilted silicon chip ruins
   const distantSpots: [number, number, number, number][] = [
     [250, 260, 95, 46], [300, 60, 120, 70], [260, -150, 105, 58], [320, -360, 140, 84],
     [80, -560, 150, 72], [-150, -520, 120, 54], [-420, 120, 70, 26], [-400, -260, 90, 34],
@@ -207,42 +207,53 @@ export function makeCoast(timeUniform: { value: number } = { value: 0 }): THREE.
   const cliffParts: THREE.BufferGeometry[] = [];
   const foams: THREE.BufferGeometry[] = [];
 
-  const pushLandmass = (x: number, z: number, rad: number, h: number, lushBands: number) => {
-    const geo = new THREE.CylinderGeometry(rad * 0.64, rad, h, 22, 6).toNonIndexed();
-    const pos = geo.getAttribute('position');
+  const paintCliff = (geo: THREE.BufferGeometry, palette: THREE.Color[], radScale: number, seed: number, cap = false) => {
+    const gOut = geo.toNonIndexed();
+    const pos = gOut.getAttribute('position');
     const colors = new Float32Array(pos.count * 3);
-    const seed = r() * 10;
     for (let i = 0; i < pos.count; i++) {
       const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
-      const a = Math.atan2(pz, px), t = (py + h / 2) / h;
-      const k = 1 + 0.12 * Math.sin(a * 5 + seed) + 0.07 * Math.sin(a * 13 + seed * 2) + 0.05 * Math.sin(py * 0.3 + a * 3);
-      const top = t > 0.98 ? 1 + 0.08 * Math.sin(px * 0.05 + pz * 0.04 + seed) : 1;
-      pos.setXYZ(i, px * k, py * top + (t > 0.98 ? h * 0.05 * Math.sin(a * 3 + seed) : 0), pz * k * 0.82);
-      const band = strata[Math.floor(t * 9 + Math.sin(a * 2 + seed)) & 3];
-      const c = t > lushBands ? (Math.sin(a * 7 + seed) > -0.25 ? grassBright : grassMid) : band;
+      const a = Math.atan2(pz, px);
+      const k = radScale + (cap ? 0.08 : 0.12) * Math.sin(a * 5 + seed) + 0.06 * Math.sin(a * 11 + seed * 1.7) + 0.04 * Math.sin(py * 0.35 + a * 3);
+      pos.setXYZ(i, px * k, py, pz * k * 0.84);
+      const idx = Math.abs(Math.floor(py * 0.25 + Math.sin(a * 3 + seed) * 2)) % palette.length;
+      const c = palette[idx];
       colors.set([c.r, c.g, c.b], i * 3);
     }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
-    geo.translate(x, h / 2 - 2.6, z);
-    cliffParts.push(geo);
+    gOut.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    gOut.computeVertexNormals();
+    geo.dispose();
+    return gOut;
+  };
+
+  const pushLandmass = (x: number, z: number, rad: number, h: number) => {
+    const seed = r() * 10;
+    const baseH = h * 0.84, capH = Math.max(2.2, h * 0.28);
+    const cliff = paintCliff(new THREE.CylinderGeometry(rad * 0.72, rad * 1.03, baseH, 22, 5), strata, 1.0, seed, false);
+    cliff.translate(x, baseH * 0.5 - 2.6, z);
+    cliffParts.push(cliff);
+
+    const turf = paintCliff(new THREE.CylinderGeometry(rad * 0.61, rad * 0.78, capH, 22, 2), [grassBright, grassMid], 1.02, seed + 2.3, true);
+    turf.translate(x, baseH - 2.6 + capH * 0.42, z);
+    cliffParts.push(turf);
+
     foams.push(new THREE.PlaneGeometry(rad * 2.55, rad * 2.1).rotateX(-Math.PI / 2).translate(x, 0.08, z));
   };
 
-  for (const [x, z, rad, h] of distantSpots) pushLandmass(x, z, rad, h, 0.83);
-  for (const [x, z, rad, h] of ruinIslets) pushLandmass(x, z, rad, h, 0.42);
+  for (const [x, z, rad, h] of distantSpots) pushLandmass(x, z, rad, h);
+  for (const [x, z, rad, h] of ruinIslets) pushLandmass(x, z, rad, h);
 
   const cliffs = new THREE.Mesh(
     mergeGeometries(cliffParts)!,
     createUberToonMaterial({
       colorA: '#ffffff',
-      colorB: '#f2ede0',
+      colorB: '#ece7da',
       patternMode: 2,
       vertexColors: true,
       sunDir: SUN_DIR,
-      rimColor: '#7ef9ff',
-      rimStrength: 0.18,
-      inkStrength: 0.35,
+      rimColor: '#72f2ff',
+      rimStrength: 0.16,
+      inkStrength: 0.46,
       flatShading: true,
     }),
   );
@@ -250,8 +261,9 @@ export function makeCoast(timeUniform: { value: number } = { value: 0 }): THREE.
   g.add(cliffs);
   cliffParts.forEach(p => p.dispose());
 
-  // Colossal tilted weathered patina-teal TapeOut Chip Monuments on the 4 ruin islets
+  // Sculpted beveled TapeOut silicon temple ruins on the 4 ruin islets
   const slabs: THREE.BufferGeometry[] = [];
+  const frames: THREE.BufferGeometry[] = [];
   const pins: THREE.BufferGeometry[] = [];
   const cores: THREE.BufferGeometry[] = [];
   const mosses: THREE.BufferGeometry[] = [];
@@ -260,67 +272,119 @@ export function makeCoast(timeUniform: { value: number } = { value: 0 }): THREE.
   for (let idx = 0; idx < ruinIslets.length; idx++) {
     const [ix, iz, rad, h, yaw] = ruinIslets[idx];
     const scale = rad / 22;
-    const baseY = h * 0.55;
+    const baseY = h * 0.56;
     const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.18, yaw, (idx % 2 ? -1 : 1) * 0.22));
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.16, yaw, (idx % 2 ? -1 : 1) * 0.2));
     const center = new THREE.Vector3(ix, baseY + 5.2 * scale, iz);
     m.compose(center, q, new THREE.Vector3(scale, scale, scale));
 
-    const body = new THREE.BoxGeometry(24, 18, 4.2);
+    // Stepped anchor plinth + main patina-teal silicon monolith
+    const plinth = new THREE.BoxGeometry(27, 4.4, 6.2);
+    plinth.translate(0, -8.2, 0);
+    plinth.applyMatrix4(m);
+    slabs.push(plinth);
+
+    const body = new THREE.BoxGeometry(24, 18.5, 4.0);
     body.applyMatrix4(m);
     slabs.push(body);
 
-    const frame = new THREE.BoxGeometry(10.6, 8.2, 4.5);
-    frame.translate(0, 1.5, 0);
-    frame.applyMatrix4(m);
-    slabs.push(frame);
+    const crownTrim = new THREE.BoxGeometry(25.2, 2.0, 4.5);
+    crownTrim.translate(0, 8.8, 0);
+    crownTrim.applyMatrix4(m);
+    slabs.push(crownTrim);
 
-    const windowDie = new THREE.BoxGeometry(9.2, 6.8, 4.75);
+    // Dark obsidian hardware recess + die window bezel
+    const recess = new THREE.BoxGeometry(11.8, 9.0, 4.35);
+    recess.translate(0, 1.5, 0);
+    recess.applyMatrix4(m);
+    frames.push(recess);
+
+    for (const sx of [-1, 1]) {
+      const sideRib = new THREE.BoxGeometry(1.4, 15.6, 4.4);
+      sideRib.translate(sx * 11.4, 0, 0);
+      sideRib.applyMatrix4(m);
+      frames.push(sideRib);
+    }
+
+    const windowDie = new THREE.BoxGeometry(9.6, 7.0, 4.65);
     windowDie.translate(0, 1.5, 0);
     windowDie.applyMatrix4(m);
     cores.push(windowDie);
 
-    // Protruding copper DIP pins along top & side crown
+    // Bent gull-wing copper IC pins along top crown + left/right chip flanks
     for (let k = -3; k <= 3; k++) {
-      const pin = new THREE.BoxGeometry(1.3, 4.2, 1.4);
-      pin.translate(k * 3.1, 10.6, 0);
-      pin.applyMatrix4(m);
-      pins.push(pin);
+      const legV = new THREE.BoxGeometry(1.25, 3.6, 1.3);
+      legV.translate(k * 3.1, 11.2, 0);
+      legV.applyMatrix4(m);
+      pins.push(legV);
+      const legFoot = new THREE.BoxGeometry(1.5, 0.9, 2.2);
+      legFoot.translate(k * 3.1, 13.0, 0.35);
+      legFoot.applyMatrix4(m);
+      pins.push(legFoot);
+    }
+    for (const sx of [-1, 1]) {
+      for (const py of [-3.5, 1.5, 6.2]) {
+        const arm = new THREE.BoxGeometry(2.6, 1.1, 1.15);
+        arm.translate(sx * 13.2, py, 0);
+        arm.applyMatrix4(m);
+        pins.push(arm);
+        const drop = new THREE.BoxGeometry(0.9, 2.1, 1.15);
+        drop.translate(sx * 14.3, py - 0.85, 0);
+        drop.applyMatrix4(m);
+        pins.push(drop);
+      }
     }
 
-    // Lush mossy foliage mounds hugging the chip crown and flanking left/right of the waterfall
-    for (let k = 0; k < 7; k++) {
-      const a = k * 1.1 + idx * 1.7;
-      const puff = new THREE.IcosahedronGeometry(2.6 + (k % 3) * 1.1, 1);
-      const px = k < 4 ? (k - 1.5) * 6.0 : k === 4 ? -7.8 : k === 5 ? 7.8 : -4.8;
-      const py = k < 4 ? 7.8 + (k % 2) * 1.6 : -4.6;
-      const pz = k < 4 ? (k % 2 ? 1.8 : -1.8) : 2.5;
-      puff.translate(px, py, pz + Math.sin(a) * 0.6);
-      puff.applyMatrix4(m);
-      mosses.push(puff);
+    // Lush terraced moss ledges + hanging tapered vine tendrils (kept clear of center die & waterfall)
+    for (let k = 0; k < 5; k++) {
+      const px = (k - 2) * 5.0;
+      const py = 9.8 + (k % 2 ? 0.7 : 0);
+      const ledge = new THREE.IcosahedronGeometry(2.35 + (k % 2) * 0.65, 1);
+      ledge.scale(1.35, 0.68, 1.05);
+      ledge.translate(px, py, k % 2 ? 1.4 : -1.2);
+      ledge.applyMatrix4(m);
+      mosses.push(ledge);
+    }
+    for (const [vx, vy, vh] of [[-9.6, 4.2, 6.6], [-7.2, 5.4, 4.8], [7.2, 5.0, 5.4], [9.6, 3.8, 7.0], [-7.6, -5.2, 3.2], [7.6, -5.2, 3.2]]) {
+      const vine = new THREE.BoxGeometry(0.9, vh, 0.45).toNonIndexed();
+      vine.translate(vx, vy, 2.18);
+      vine.applyMatrix4(m);
+      mosses.push(vine);
     }
 
-    // Scrolling waterfall pouring off the monument's front face down into the sea foam pool
-    const localFront = new THREE.Vector3(0, 1.4, 2.95).applyMatrix4(m);
+    // Scrolling waterfall pouring off the center lower bezel cleanly into the turquoise foam pool
+    const localFront = new THREE.Vector3(0, 0.6, 2.75).applyMatrix4(m);
     const waterH = Math.max(8, localFront.y + 0.5);
     const fall = new THREE.PlaneGeometry(3.8 * scale, waterH, 1, 6);
     fall.rotateY(yaw);
     fall.translate(localFront.x, waterH * 0.5 - 0.1, localFront.z);
     falls.push(fall);
-    foams.push(new THREE.PlaneGeometry(8 * scale, 8 * scale).rotateX(-Math.PI / 2).translate(localFront.x, 0.14, localFront.z));
+    foams.push(new THREE.PlaneGeometry(8.4 * scale, 8.4 * scale).rotateX(-Math.PI / 2).translate(localFront.x, 0.14, localFront.z));
   }
 
   const slabMesh = new THREE.Mesh(
     mergeGeometries(slabs)!,
     createUberToonMaterial({
       colorA: '#3b9f91',
-      colorB: '#256c64',
+      colorB: '#236860',
       patternMode: 0,
       patternScale: 0.22,
       sunDir: SUN_DIR,
       rimColor: '#b9ff39',
       rimStrength: 0.24,
-      inkStrength: 0.45,
+      inkStrength: 0.5,
+    }),
+  );
+  const frameMesh = new THREE.Mesh(
+    mergeGeometries(frames)!,
+    createUberToonMaterial({
+      colorA: '#1a2330',
+      colorB: '#10151e',
+      patternMode: 2,
+      sunDir: SUN_DIR,
+      rimColor: '#66fbd8',
+      rimStrength: 0.22,
+      inkStrength: 0.55,
     }),
   );
   const pinMesh = new THREE.Mesh(
@@ -329,29 +393,29 @@ export function makeCoast(timeUniform: { value: number } = { value: 0 }): THREE.
   );
   const coreMesh = new THREE.Mesh(
     mergeGeometries(cores)!,
-    new THREE.MeshBasicMaterial({ color: new THREE.Color('#66fbd8').multiplyScalar(1.45) }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color('#66fbd8').multiplyScalar(1.5) }),
   );
   const mossMesh = new THREE.Mesh(
     mergeGeometries(mosses)!,
     createUberToonMaterial({
-      colorA: '#55ce56',
+      colorA: '#54cc55',
       colorB: '#2c8e3c',
       patternMode: 2,
       sunDir: SUN_DIR,
       rimColor: '#d9ff70',
       rimStrength: 0.22,
-      inkStrength: 0.38,
+      inkStrength: 0.44,
       flatShading: true,
     }),
   );
   const fallMesh = new THREE.Mesh(mergeGeometries(falls)!, makeWaterfallMat(timeUniform));
   fallMesh.renderOrder = 2;
 
-  const foam = new THREE.Mesh(mergeGeometries(foams)!, new THREE.MeshBasicMaterial({ map: foamTex(), transparent: true, depthWrite: false, opacity: 0.78 }));
+  const foam = new THREE.Mesh(mergeGeometries(foams)!, new THREE.MeshBasicMaterial({ map: foamTex(), transparent: true, depthWrite: false, opacity: 0.82 }));
   foam.renderOrder = 1;
 
-  g.add(slabMesh, pinMesh, coreMesh, mossMesh, fallMesh, foam);
-  [...slabs, ...pins, ...cores, ...mosses, ...falls, ...foams].forEach(p => p.dispose());
+  g.add(slabMesh, frameMesh, pinMesh, coreMesh, mossMesh, fallMesh, foam);
+  [...slabs, ...frames, ...pins, ...cores, ...mosses, ...falls, ...foams].forEach(p => p.dispose());
   return g;
 }
 

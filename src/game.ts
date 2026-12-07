@@ -175,7 +175,6 @@ export class Game {
     if (this.state.screen !== 'title' || this.state.loadingProcessor || this.portraitGate) return;
     unlockAudio();
     this.resetRun();
-    this.banner(this.state.isTouch ? 'GATE 1 AHEAD · TAP GROUND (2) TO FLIP 0 → 1' : 'GATE 1 AHEAD · PRESS 2 (GROUND 0) TO FLIP 0 → 1 · A/D CARVE', 'lime', 4400);
   };
   resetRun = () => {
     this.processorJob++;

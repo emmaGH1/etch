@@ -39,6 +39,33 @@ function proofCall(r: CircuitProofRecord) {
 }
 const chipTag = (r: Pick<CircuitProofRecord, 'processorName' | 'circuitId'>) => `${r.processorName.toUpperCase()} #${r.circuitId}`;
 
+type EqTone = 'pass' | 'fail' | 'probe' | 'scan' | 'cut' | 'core';
+/** Live truth-table preview for the next gate: the call the current phase will make and what it returns. Mirrors tapeout.ts courseGateCall. */
+function gateEquation(state: Readonly<GameHudState>, next: GateSpec | undefined): { eq: string; tone: EqTone } {
+  const p = state.phase;
+  if (state.evaluating) return { eq: `eth_call ${next?.method ?? 'eval'}() → 2/2 VERIFYING`, tone: 'scan' };
+  if (state.rpcCut) return { eq: 'RPC OFFLINE → FAIL-CLOSED', tone: 'cut' };
+  if (!next) return { eq: '62-GATE ALU → 0x08 CORE AWAKE ✓', tone: 'core' };
+  const pick = (ok: boolean, pass: string, fail: string) => ok ? { eq: pass, tone: 'pass' as const } : { eq: fail, tone: 'fail' as const };
+  switch (next.index) {
+    case 1: return pick(p === 'GROUND', 'NOT(0) → 0x01 ✓ PASS', 'NOT(1) → 0x00 ✕ LOCKED');
+    case 2: return pick(p === 'GROUND', 'NAND(0x01) → 0x01 ✓ PASS', 'NAND(0x03) → 0x00 ✕ LOCKED');
+    case 3:
+      if (next.relayBypass) return pick(p === (next.method === 'step' ? 'GROUND' : 'CLOCK'), 'XOR(0x02) → 0x01 ✓ PASS', `XOR BYPASS · NEED ${next.method === 'step' ? 'GROUND 0' : 'CLOCK ||'}`);
+      if (next.method === 'step') return pick(p === 'CLOCK', 'CLK || · step() → 0x01 ✓', 'LATCH HOLD · NEED CLK || ✕');
+      if (!hasFeaturedTruthTable(state.processor) && !usesRelayXor(state.processor)) return { eq: `${state.processor.name.toUpperCase()} · eval(${PHASES[p].bit})`, tone: 'probe' };
+      return pick(p === 'GROUND', 'EVAL(0x01) → 0x01 ✓', 'EVAL(0x03) → 0x00 ✕');
+    case 4: return pick(p === 'SIGNAL' || p === 'CLOCK', 'ADD(0x07) → 0x03 · ×3 ✓', 'ADD(0x00) → 0x00 ✕');
+    default: return { eq: 'BUS ─[62 GATES]─▶ 0x08 AWAKE ✓', tone: 'core' };
+  }
+}
+/** Split "CALL → RESULT" into styled segments with textContent only (chip names come from chain data). */
+function renderEquation(el: HTMLElement, eq: string) {
+  const parts = eq.split(' → ');
+  const span = (cls: string, value: string) => { const s = document.createElement('span'); s.className = cls; s.textContent = value; return s; };
+  el.replaceChildren(...(parts.length < 2 ? [span('eq-in', eq)] : [span('eq-in', parts[0]), span('eq-arrow', '→'), span('eq-out', parts.slice(1).join(' → '))]));
+}
+
 export function renderHUD(root: HTMLElement, controls: HudControls) {
   root.innerHTML = `
     <nav class="toolbar" aria-label="Session controls">
@@ -68,18 +95,21 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
         <p class="hook">Surf live silicon. Match each gate's bit to flip it. No login, no gas.</p>
         <button class="cta play" type="button" data-testid="play"><span>PLAY</span><i aria-hidden="true">▸</i></button>
       </div>
-      <div class="picker">
-        <div class="picker-head"><span>CHIP</span><span class="spec" data-spec aria-label="Hardware spec"></span></div>
-        <div class="chip-row">
-          <select id="chip-preset" data-preset aria-label="Featured processors"></select>
-          <form data-chip-form class="chip-input">
-            <input id="chip-id" data-chip-id type="number" min="0" max="${PROCESSOR_COUNT - 1}" step="1" required placeholder="#0–${PROCESSOR_COUNT - 1}" aria-label="Any TapeOut processor (0–${PROCESSOR_COUNT - 1})">
-            <button type="submit" data-load>LOAD CHIP</button>
-          </form>
+      <details class="chip-drawer" data-chip-drawer>
+        <summary class="chip-summary"><span class="chip-dot" aria-hidden="true"></span><span class="chip-sum-label">CHIP</span><b data-chip-pill></b><small data-chip-toggle>CHANGE ▾</small></summary>
+        <div class="picker">
+          <div class="picker-head"><span>SWAP PROCESSOR</span><span class="spec" data-spec aria-label="Hardware spec"></span></div>
+          <div class="chip-row">
+            <select id="chip-preset" data-preset aria-label="Featured processors"></select>
+            <form data-chip-form class="chip-input">
+              <input id="chip-id" data-chip-id type="number" min="0" max="${PROCESSOR_COUNT - 1}" step="1" required placeholder="#0–${PROCESSOR_COUNT - 1}" aria-label="Any TapeOut processor (0–${PROCESSOR_COUNT - 1})">
+              <button type="submit" data-load>LOAD CHIP</button>
+            </form>
+          </div>
+          <p class="chip-meta" data-meta></p>
+          <p class="status-note" data-load-note role="status"></p>
         </div>
-        <p class="chip-meta" data-meta></p>
-        <p class="status-note" data-load-note role="status"></p>
-      </div>
+      </details>
     </section>
 
     <section class="run-hud" data-run hidden aria-label="Run status">
@@ -93,7 +123,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
           <small class="run-detail" data-detail></small>
         </div>
       </div>
-      <div class="gate-guide" data-guide data-match="ready"><b data-gate-title></b><strong class="gate-action" data-gate-action></strong><small data-gate-hint></small></div>
+      <div class="gate-guide" data-guide data-match="ready"><b data-gate-title></b><div class="gate-eq" data-gate-eq></div><strong class="gate-action" data-gate-action></strong><small data-gate-hint></small></div>
       <p class="banner" data-banner role="status" hidden></p>
       <div class="dock">
         <div class="phase-dock" aria-label="Rider phase">${(Object.keys(PHASES) as PlayerPhase[]).map(key =>
@@ -142,6 +172,8 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
   const load = $<HTMLButtonElement>('[data-load]'), play = $<HTMLButtonElement>('[data-testid="play"]');
   const rpc = $('[data-testid="rpc-toggle"]'), rpcLabel = $('[data-rpc]'), mute = $('[data-mute]'), quit = $('[data-quit]');
   const help = $<HTMLDetailsElement>('[data-help]');
+  const chipDrawer = $<HTMLDetailsElement>('[data-chip-drawer]'), chipPill = $('[data-chip-pill]'), chipToggle = $('[data-chip-toggle]');
+  const gateEq = $('[data-gate-eq]');
   const phases = [...root.querySelectorAll<HTMLButtonElement>('[data-phase]')], pips = [...root.querySelectorAll<HTMLElement>('[data-pip]')];
   const banner = $('[data-banner]'), guide = $('[data-guide]'), touch = $('[data-touch]'), stick = $('[data-stick]'), jump = $('[data-jump]');
   const gateTitle = $('[data-gate-title]'), gateHint = $('[data-gate-hint]'), gateAction = $('[data-gate-action]'), muteLabel = $('[data-mute-label]'), progress = $<HTMLProgressElement>('[data-progress]');
@@ -161,6 +193,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
   let lastScore = -1;
   let shownBanner = '';
   let shownAction = '';
+  let shownEq = '';
 
   function button(el: HTMLElement, action: () => void) {
     el.addEventListener('click', e => { action(); if (e.detail > 0) el.blur(); });
@@ -181,6 +214,9 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
   });
   for (const phase of phases) button(phase, () => controls.setPhase(phase.dataset.phase as PlayerPhase));
   document.addEventListener('pointerdown', e => { if (help.open && !help.contains(e.target as Node)) help.open = false; });
+  /* Collapsed drawer stays keyboard-reachable: focusing any chip control (Tab, autofill) slides it open. */
+  chipDrawer.addEventListener('focusin', e => { if (!chipDrawer.open && e.target !== chipDrawer.firstElementChild) chipDrawer.open = true; });
+  chipDrawer.addEventListener('toggle', () => text(chipToggle, chipDrawer.open ? 'CLOSE ▴' : 'CHANGE ▾'));
   preset.addEventListener('change', () => {
     if (preset.value !== '') void controls.selectProcessor(preset.value === 'fabx' ? 'fabx' : Number(preset.value));
   });
@@ -325,6 +361,9 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
       if (!state.loadingProcessor) preset.value = state.featuredProcessors.some(p => p.id === state.processor.id) ? String(state.processor.id) : '';
       play.disabled = state.loadingProcessor;
       title.classList.toggle('loading', state.loadingProcessor);
+      text(chipPill, state.loadingProcessor ? 'LOADING CHIP…' : `${state.processor.name.toUpperCase()} · ${state.processor.gates} GATES`);
+      chipDrawer.dataset.loading = String(state.loadingProcessor);
+      chipDrawer.dataset.error = String(Boolean(state.processorError || state.rpcCut));
       preset.disabled = load.disabled = state.loadingProcessor || state.rpcCut;
       const chip = state.processor;
       const specHtml = `<b>IN</b>${chip.inputs}<i></i><b>OUT</b>${chip.outputs}<i></i><b>LATCHES</b>${chip.latches}<i></i><b>GATES</b>${chip.gates}`;
@@ -365,6 +404,9 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
     const match: GuideMatch = state.evaluating ? 'scan' : !next ? 'ready' : matched ? 'ready' : 'switch';
     guide.dataset.match = match;
     root.dataset.match = match;
+    const { eq, tone } = gateEquation(state, next);
+    gateEq.dataset.tone = tone;
+    if (eq !== shownEq) { shownEq = eq; renderEquation(gateEq, eq); gateEq.title = eq; }
     for (const el of phases) el.dataset.needed = String(Boolean(!matched && needed === el.dataset.phase));
     const verb = state.isTouch ? 'TAP' : 'PRESS';
     const laneHint = !next ? '' : next.relayBypass ? 'LIVE XOR BYPASS · ANY LANE' : anyLane ? (next.method === 'step' ? 'ANY LANE · ADVANCE LATCHES' : 'ANY LANE · PROBE THE CHIP')
