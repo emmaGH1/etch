@@ -16,6 +16,8 @@ body { margin: 0; overflow: hidden; overscroll-behavior: none; background: #0d13
 #scene, #hud { position: fixed; inset: 0; width: 100%; height: 100%; }
 #scene { display: block; touch-action: none; }
 #hud { pointer-events: none; -webkit-user-select: none; user-select: none; }
+#hud.portrait-gated > :not([data-portrait]) { visibility: hidden; }
+#hud[data-screen='victory'] .toolbar { visibility: hidden; }
 button, select, input, summary { font: inherit; }
 button, select, input, summary, .joystick, .title-card, .victory, .portrait, .help-pop { pointer-events: auto; }
 button, select, input {

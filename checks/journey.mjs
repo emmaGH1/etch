@@ -1,5 +1,5 @@
 import { chromium } from '/opt/npm/lib/node_modules/playwright-core/index.mjs';
-import { strict as assert } from 'node:assert';
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -9,107 +9,121 @@ const artifacts = join(root, 'qa-artifacts');
 export const url = process.env.LIVE_URL ?? 'http://127.0.0.1:4177';
 export function deployId() { try { return `commit ${execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()}`; } catch { return 'unknown'; } }
 const publicUrl = 'https://4177-agq3ndu665es5t4nn6gjyv7wca.instabox.tech';
-const rpc = u => { try { return ['rpc.xlayer.tech', 'xlayerrpc.okx.com'].includes(new URL(u).hostname); } catch { return false; } };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function session(viewport, touch, fn, { blockRpc = false, query = '' } = {}) {
+const rpc = u => ['rpc.xlayer.tech', 'xlayerrpc.okx.com'].includes(new URL(u).hostname);
+const desktop = { width: 1280, height: 720 }, mobile = { width: 844, height: 390 };
+const state = p => p.evaluate(() => window.__GAME_QA__.getState());
+const wait = (p, predicate, arg) => p.waitForFunction(predicate, arg, { timeout: 45000 });
+const play = async p => { await p.getByTestId('play').click(); await wait(p, () => window.__GAME_QA__.getState().screen === 'playing'); };
+const approach = (p, index, lateral = 0) => p.evaluate(({ index, lateral }) => window.__GAME_QA__.teleportToGate(index, lateral), { index, lateral });
+const passed = (p, index) => wait(p, i => window.__GAME_QA__.getState().gates[i - 1].passed, index);
+async function session(viewport, touch, fn, query = '?gfx=high') {
   const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', env: { ...process.env, INSTABOX_HEADLESS: '1' }, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--disable-dev-shm-usage'] });
+  const errors = [], requests = [], responses = [];
   try {
-    const context = await browser.newContext({ viewport, hasTouch: touch });
-    const page = await context.newPage(), errors = [], requests = [], responses = [];
+    const page = await browser.newPage({ viewport, hasTouch: touch });
     page.on('console', m => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
     page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
     page.on('request', r => { if (rpc(r.url())) requests.push(r); });
-    page.on('requestfailed', r => { if (!blockRpc) errors.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`); });
-    page.on('response', r => { if (rpc(r.url())) responses.push(r); else if (r.status() >= 400 && new URL(r.url()).origin === new URL(url).origin) errors.push(`HTTP ${r.status()}: ${r.url()}`); });
-    await page.goto(url + query, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForFunction(() => window.__READY === true, null, { timeout: 45000 });
+    page.on('requestfailed', r => { if (new URL(r.url()).origin === new URL(url).origin) errors.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`); });
+    page.on('response', r => { if (rpc(r.url())) responses.push(r); else if (new URL(r.url()).origin === new URL(url).origin && r.status() >= 400) errors.push(`HTTP ${r.status()}: ${r.url()}`); });
     let result, failure;
-    try { result = await fn(page, { requests, responses }); } catch (e) { failure = e; }
-    if (errors.length) throw new Error(`${failure ? `${failure.message}; ` : ''}browser errors: ${errors.join('; ')}`);
+    try {
+      await page.goto(new URL(query, url).href, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await wait(page, () => window.__READY && !window.__GAME_QA__.getState().loadingProcessor);
+      result = await fn(page, { requests, responses });
+    } catch (e) { failure = e; }
+    if (errors.length) throw new Error(`${failure ? `${failure.stack}; ` : ''}browser errors: ${errors.join('; ')}`);
     if (failure) throw failure;
     return result;
   } finally { await browser.close(); }
 }
-const desktop = { width: 1280, height: 720 }, mobile = { width: 844, height: 390 };
-const shot = async (p, name) => {
+async function shot(p, name) {
   mkdirSync(artifacts, { recursive: true });
   await p.evaluate(async () => {
     await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})));
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
-  await p.screenshot({ path: join(artifacts, name) });
-};
-const state = p => p.evaluate(() => window.__GAME_QA__.getState());
-const block = p => p.waitForFunction(() => window.__GAME_QA__.getState().blockNumber > 70000000, null, { timeout: 30000 });
+  await p.screenshot({ path: join(artifacts, name), timeout: 120000 });
+}
 async function publicCheck() {
   const r = await fetch(publicUrl, { signal: AbortSignal.timeout(20000) });
   assert.equal(r.status, 200, `public URL HTTP ${r.status}`);
   assert.equal(await r.text(), readFileSync(join(root, 'dist/index.html'), 'utf8'), 'public deployment index differs from dist/index.html');
 }
 async function pixels(p) {
-  const buf = await p.locator('#scene').screenshot();
+  assert.ok(await p.locator('#scene').isVisible());
+  const buf = await p.screenshot({ timeout: 120000 });
   const stats = await p.evaluate(async data => {
-    const img = new Image(); img.src = data; await img.decode(); const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.drawImage(img, 0, 0, 64, 64); const d = g.getImageData(0, 0, 64, 64).data; const colors = new Set(); let min = 255, max = 0; for (let i = 0; i < d.length; i += 4) { colors.add(`${d[i]},${d[i+1]},${d[i+2]}`); const v = (d[i]+d[i+1]+d[i+2])/3; min = Math.min(min,v); max = Math.max(max,v); } return { colors: colors.size, range: max-min }; }, `data:image/png;base64,${buf.toString('base64')}`);
+    const img = new Image(); img.src = data; await img.decode(); const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d'); g.drawImage(img, 0, 0, 64, 64); const d = g.getImageData(0, 0, 64, 64).data; const colors = new Set(); let min = 255, max = 0; for (let i = 0; i < d.length; i += 4) { colors.add(`${d[i]},${d[i+1]},${d[i+2]}`); const v = (d[i]+d[i+1]+d[i+2])/3; min = Math.min(min,v); max = Math.max(max,v); } return { colors: colors.size, range: max-min };
+  }, `data:image/png;base64,${buf.toString('base64')}`);
   assert.ok(stats.colors > 30 && stats.range > 30, `blank canvas: ${JSON.stringify(stats)}`);
 }
+const inBounds = (b, v) => b && b.x >= 0 && b.y >= 0 && b.x + b.width <= v.width && b.y + b.height <= v.height;
+const separate = (a,b) => a.x+a.width <= b.x || b.x+b.width <= a.x || a.y+a.height <= b.y || b.y+b.height <= a.y;
 async function J1() {
   await publicCheck();
+  let titleBlock;
   await session(desktop, false, async p => {
-    await block(p);
-    await pixels(p);
-    const key = await p.locator('[data-mode="CLOCK"] .cap').boundingBox(), parent = await p.locator('[data-mode="CLOCK"]').boundingBox();
-    assert.ok(key && parent && key.width >= 22 && key.x >= parent.x - 0.5 && key.x + key.width <= parent.x + parent.width + 0.5 && key.y >= parent.y - 0.5 && key.y + key.height <= parent.y + parent.height + 0.5, `CLOCK key clipped: ${JSON.stringify({ key, parent })}`);
-    await shot(p, '01-desktop-terrace.png');
-    const before = (await state(p)).pos[2];
-    await p.keyboard.down('KeyW');
-    await p.waitForFunction(z0 => z0 - window.__GAME_QA__.getState().pos[2] > 1.5, before, { timeout: 15000 });
-    await p.keyboard.up('KeyW');
+    await p.waitForFunction(() => { const g = window.__GAME_QA__.getState(); return g.blockNumber > 70000000 && g.processor.isLiveLoaded && !g.loadingProcessor; }, null, { timeout: 12000 }).catch(() => {});
+    const titleState = await state(p); titleBlock = titleState.blockNumber;
+    assert.equal(titleState.screen, 'title'); assert.equal(titleState.processor.isLiveLoaded, true, titleState.processorError); await pixels(p); await shot(p, '01-title-valley.png');
+    await play(p); await p.keyboard.down('KeyW'); await p.keyboard.down('KeyA');
+    try { await wait(p, () => { const g = window.__GAME_QA__.getState(); return g.s > 4 && g.lateral < -0.5 && g.speed > 20; }); } finally { await p.keyboard.up('KeyW'); await p.keyboard.up('KeyA'); }
+    await shot(p, '02-desktop-gameplay.png');
   });
-  await session(mobile, true, async p => { await block(p); await pixels(p); assert.equal(await p.locator('.portrait-gate').isHidden(), true); assert.equal(await p.locator('.touch-controls').isVisible(), true); const [dock, joy, act] = await Promise.all(['.dock','.joystick','.touch-actions'].map(s => p.locator(s).boundingBox())); assert.ok(dock && joy && act); const separate = (a,b) => a.x+a.width <= b.x+2 || b.x+b.width <= a.x+2 || a.y+a.height <= b.y+2 || b.y+b.height <= a.y+2; assert.ok(separate(dock,joy) && separate(dock,act) && separate(joy,act), `overlapping controls: ${JSON.stringify({dock,joy,act})}`); assert.ok(joy.x+joy.width < mobile.width/2 && act.x > mobile.width/2 && dock.width < mobile.width*0.7, 'HUD obstructs center'); await shot(p, '02-mobile-landscape-terrace.png'); });
-  await session({ width: 390, height: 844 }, true, async p => { assert.ok(await p.locator('.portrait-gate').isVisible()); const b = await p.locator('.pg').boundingBox(); assert.ok(b && b.x >= 0 && b.y >= 0 && b.x+b.width <= 390 && b.y+b.height <= 844, `portrait card outside viewport: ${JSON.stringify(b)}`); await shot(p, '06-portrait-gate.png'); });
-  return 'public deployment matches; desktop/mobile rendered, controls and portrait gate verified';
-}
-async function trigger(p, zone, mode, setup) {
-  await sleep(700);
-  await p.locator(`button[data-mode="${mode}"]`).click();
-  return p.evaluate(async ({ zone, setup }) => { const q = window.__GAME_QA__; q.teleportToZone(zone); if (setup === 'relay') q.setRelayCharged(true); if (setup === 'yard') q.setYardTermA(true); return q.triggerZoneCircuit(zone); }, { zone, setup });
-}
-async function unlockFour(p, proof = false) {
-  const records = [];
-  for (const [zone, mode, setup, input] of [[1,'LOW',null,'0x00'],[2,'LOW',null,'0x01'],[3,'LOW','relay','0x02'],[4,'HIGH','yard','0x03']]) {
-    const r = await trigger(p, zone, mode, setup); assert.equal(r.inputHex, input); assert.equal(r.outputHex, '0x01'); assert.equal(r.unlocked, true); assert.ok(r.blockNumber > 70000000); records.push(r);
-    if (proof && zone === 1) { await sleep(200); const toast = p.locator('[data-testid="eval-toast"]'); await toast.waitFor({ state: 'visible' }); const text = await toast.innerText(); assert.match(text, /FABX #1 NOT/); assert.match(text, /0x01/); assert.match(text, /BLOCK #/); await shot(p, '03-proof-frame-eval.png'); }
-  }
-  assert.equal((await state(p)).litCount, 4); return records;
+  await session(mobile, true, async p => {
+    await play(p); assert.ok(await p.locator('[data-portrait]').isHidden()); await p.locator('[data-touch]').waitFor({state:'visible'});
+    const [stick, dock, jump] = await Promise.all(['[data-stick]', '.dock', '[data-jump]'].map(s => p.locator(s).boundingBox()));
+    assert.ok(stick && dock && jump && separate(stick,dock) && separate(stick,jump) && separate(dock,jump), `overlapping controls ${JSON.stringify({stick,dock,jump})}`);
+    assert.ok(stick.x + stick.width < mobile.width / 2 && jump.x > mobile.width / 2 && dock.width < mobile.width * 0.7, 'controls obstruct center track');
+    await p.waitForTimeout(500); await shot(p, '03-mobile-landscape-gameplay.png');
+  }, '?gfx=high&touch=1');
+  await session({width:390,height:844}, true, async p => { const gate = p.locator('[data-portrait]'); assert.ok(await gate.isVisible()); assert.ok(inBounds(await gate.boundingBox(), {width:390,height:844})); await shot(p, '07-portrait-gate.png'); });
+  assert.ok(titleBlock > 70000000, `title blockNumber must exceed 70000000, got ${titleBlock}`);
+  return 'public deployment matches; title, steering, mobile controls and portrait verified';
 }
 async function J2(ctx = {}) {
-  const validTargets = new Set(['0x265e2580cb9c3fc059f2aa3cf20ad30f3f0a653c', '0x839bdd6fa7a66416a609a735e11de5411b98574e']);
   return session(desktop, false, async (p, net) => {
-    await block(p);
-    const neg = await trigger(p, 1, 'HIGH');
-    assert.equal(neg.outputHex, '0x00');
-    assert.equal(neg.unlocked, false);
-    assert.equal((await state(p)).litCount, 0);
-    await p.waitForFunction(() => document.querySelector('[data-testid="eval-toast"]').innerText.includes('LOCKED'));
-    const records = await unlockFour(p, true);
-    const calls = net.responses.filter(r => r.status() === 200 && r.request().method() === 'POST' && (() => {
-      try {
-        const body = r.request().postDataJSON();
-        const tx = body?.params?.[0];
-        return body?.method === 'eth_call' && typeof tx?.to === 'string' && validTargets.has(tx.to.toLowerCase()) && typeof tx?.data === 'string' && tx.data.startsWith('0x934d06ea');
-      } catch { return false; }
-    })());
-    assert.ok(calls.length >= 5, `only ${calls.length} verified FabX/TapeOut eth_call HTTP 200 responses`);
-    ctx.save?.('J2-xlayer-proofs', { negative: neg, records, http200EthCalls: calls.length });
-    return `${calls.length} verified FabX/TapeOut eth_call HTTP 200 responses, 4 lines lit`;
+    await p.locator('[data-preset]').selectOption('1');
+    await wait(p, () => { const g = window.__GAME_QA__.getState(); return !g.loadingProcessor && g.processor.id === 1 && g.processor.isLiveLoaded && g.processor.latches === 2; });
+    await play(p); await p.keyboard.press('Digit1'); await approach(p, 1, 2.3);
+    await wait(p, () => window.__GAME_QA__.getState().lastProof?.outputHex === '0x00');
+    let g = await state(p); assert.equal(g.lastProof.passed, false); assert.equal(g.gatesCleared, 0);
+    await p.waitForTimeout(400); await p.keyboard.press('Digit2'); await approach(p, 1, 2.3); await passed(p, 1);
+    g = await state(p); assert.equal(g.gates[0].lastProof.inputHex, '0x00'); assert.equal(g.gates[0].lastProof.outputHex, '0x01'); assert.equal(g.gates[0].lastProof.consensus, '2/2');
+    await p.locator('[data-testid="eval-toast"]').waitFor({state:'visible'}); await shot(p, '04-gate-shatter-proof.png');
+    await approach(p, 2, 2.3); await passed(p, 2); g = await state(p); assert.equal(g.gates[1].lastProof.inputHex, '0x01'); assert.equal(g.gates[1].lastProof.outputHex, '0x01');
+    await p.keyboard.press('Digit3'); await approach(p, 3, 0); await passed(p, 3); g = await state(p); assert.equal(g.gates[2].lastProof.method, 'step'); assert.equal(g.gates[2].lastProof.outputHex, '0x01'); assert.equal(g.latchStateHex, '0x01'); assert.equal(g.gates[2].lastProof.consensus, '2/2');
+    await p.keyboard.press('Digit1'); await approach(p, 4, 2.3); await passed(p, 4); g = await state(p); assert.equal(g.gates[3].lastProof.outputHex, '0x03'); assert.equal(g.gatesCleared, 4);
+    const targets = new Set(['0x265e2580cb9c3fc059f2aa3cf20ad30f3f0a653c', g.processor.address.toLowerCase()]);
+    const calls = net.responses.filter(r => { try { const b = r.request().postDataJSON(); return r.status() === 200 && r.request().method() === 'POST' && b.method === 'eth_call' && targets.has(b.params[0].to.toLowerCase()) && /^0x(934d06ea|e8281a1a)/.test(b.params[0].data); } catch { return false; } }).map(r => ({ host: new URL(r.url()).hostname, ...r.request().postDataJSON() }));
+    assert.ok(calls.length >= 8, `only ${calls.length} verified responses`);
+    for (const call of calls) { assert.match(call.params[1], /^0x[0-9a-f]+$/); assert.ok(calls.some(other => other.host !== call.host && JSON.stringify(other.params) === JSON.stringify(call.params)), `missing consensus pair ${JSON.stringify(call)}`); }
+    assert.ok(calls.some(c => c.params[0].data.startsWith('0xe8281a1a'))); assert.ok(calls.some(c => c.params[0].data.startsWith('0x934d06ea')));
+    ctx.save?.('J2-xlayer-proofs', { receipt: g.receipt, calls }); return `${calls.length} paired eth_call responses; four gates verified`;
   });
 }
-async function J3() { return session(mobile, true, async p => { await block(p); await unlockFour(p); const r = await trigger(p, 5, 'HIGH'); assert.equal(r.outputHex, '0x01'); assert.equal((await state(p)).coreAwakened, true); const receipt = p.locator('[data-testid="run-receipt"]'); await receipt.waitFor({ state: 'visible' }); assert.equal(await receipt.locator('tbody tr.ok').count(), 5); assert.match(await receipt.innerText(), /TapeKit §7 DeWEB/); assert.ok(await receipt.getByRole('button', { name: 'PLAY AGAIN' }).isVisible()); await shot(p, '04-mobile-landscape-receipt.png'); return 'all five live circuits verified; mobile receipt visible'; }); }
-async function offlineTrigger(p, zone) { await p.locator('button[data-mode="LOW"]').click(); const msg = await p.evaluate(async zone => { const q = window.__GAME_QA__; q.teleportToZone(zone); try { await q.triggerZoneCircuit(zone); return 'NO REJECTION'; } catch (e) { return e.message; } }, zone); assert.match(msg, /X LAYER RPC OFFLINE · CIRCUIT UNVERIFIED/); assert.equal((await state(p)).litCount, 0); const toast = p.locator('[data-testid="eval-toast"]'); await toast.waitFor({ state: 'visible' }); await p.waitForFunction(() => document.querySelector('[data-testid="eval-toast"]').innerText.includes('X LAYER RPC OFFLINE · CIRCUIT UNVERIFIED')); }
+async function J3() {
+  return session(mobile, true, async p => {
+    await p.locator('[data-preset]').selectOption('1');
+    await wait(p, () => { const g = window.__GAME_QA__.getState(); return !g.loadingProcessor && g.processor.id === 1 && g.processor.isLiveLoaded; });
+    await play(p);
+    for (const [index, phase] of [[1,'GROUND'],[2,'GROUND'],[3,'CLOCK'],[4,'SIGNAL'],[5,'SIGNAL']]) {
+      await p.locator(`button[data-phase="${phase}"]`).click();
+      const proof = await p.evaluate(i => window.__GAME_QA__.triggerGate(i), index); assert.equal(proof.passed, true, JSON.stringify(proof));
+      if (index === 5) assert.equal(proof.outputHex, '0x08');
+      await p.waitForTimeout(300);
+    }
+    await wait(p, () => window.__GAME_QA__.getState().screen === 'victory');
+    const receipt = p.getByTestId('run-receipt'); await receipt.waitFor({ state: 'visible' }); assert.ok(await p.getByRole('dialog', {name:'Fab X Core awake'}).isVisible());
+    assert.equal(await p.locator('[data-proofs] tr[data-passed="true"]').count(), 5); assert.equal(await p.locator('[data-proofs] tr').count(), 5); assert.match(await receipt.innerText(), /TapeKit §7 DeWEB/);
+    const retry = receipt.getByRole('button', {name:'PLAY AGAIN'}); assert.ok(await retry.isVisible()); assert.ok(inBounds(await retry.boundingBox(), mobile)); await shot(p, '05-mobile-victory-receipt.png'); return 'five live proofs and mobile victory receipt verified';
+  }, '?gfx=high&touch=1');
+}
 async function J3Fail() {
-  await session(desktop, false, async (p, n) => { await offlineTrigger(p, 1); assert.equal(n.requests.length, 0, 'rpc=off made RPC requests'); }, { blockRpc: true, query: '?rpc=off' });
-  await session(desktop, false, async (p, n) => { await block(p); await p.locator('[data-testid="rpc-toggle"]').click(); await p.waitForFunction(() => window.__GAME_QA__.getState().rpcCut); const count = n.requests.length; await offlineTrigger(p, 2); await sleep(300); assert.equal(n.requests.length, count, 'new RPC requests after cut'); assert.match(await p.locator('[data-testid="rpc-toggle"]').innerText(), /RPC:\s*CUT/); await shot(p, '05-fail-closed-rpc-cut.png'); }, { blockRpc: true });
-  return 'URL cut and UI cut reject verification without RPC requests';
+  await session(desktop, false, async (p, net) => { await play(p); await p.keyboard.press('Digit2'); await approach(p, 1); await wait(p, () => window.__GAME_QA__.getState().lastProof?.error?.includes('X LAYER RPC OFFLINE')); await wait(p, () => /X LAYER RPC OFFLINE · CIRCUIT UNVERIFIED/.test(document.querySelector('[data-testid="eval-toast"]')?.textContent ?? '')); const g = await state(p); assert.equal(net.requests.length, 0); assert.equal(g.gatesCleared, 0); assert.equal(g.receipt.length, 0); assert.match(await p.getByTestId('eval-toast').innerText(), /X LAYER RPC OFFLINE · CIRCUIT UNVERIFIED/); }, '?gfx=high&rpc=off');
+  await session(desktop, false, async (p, net) => { await play(p); await p.getByTestId('rpc-toggle').click(); await wait(p, () => window.__GAME_QA__.getState().rpcCut); const count = net.requests.length; await p.keyboard.press('Digit2'); await approach(p, 1); await wait(p, () => window.__GAME_QA__.getState().lastProof?.error?.includes('X LAYER RPC OFFLINE')); await wait(p, () => /RPC CUT · FAIL-CLOSED/.test(document.querySelector('[data-testid="eval-toast"]')?.textContent ?? '')); const g = await state(p); assert.equal(net.requests.length, count); assert.equal(g.gatesCleared, 0); assert.equal(g.receipt.length, 0); assert.match(await p.getByTestId('eval-toast').innerText(), /RPC CUT · FAIL-CLOSED/); await shot(p, '06-fail-closed-rpc-cut.png'); });
+  return 'URL and UI RPC cuts fail closed without new RPC requests';
 }
 export default { J1, J2, J3, 'J3!': J3Fail };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

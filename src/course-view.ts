@@ -275,14 +275,14 @@ const curtainFrag = /* glsl */ `
     float h = h21(cell);
     if (uShatter > 0.0 && h < uShatter * 1.25 - 0.12) discard;
     float edgeX = smoothstep(0.86, 1.0, abs(uv.x * 2.0 - 1.0));
-    float edgeY = smoothstep(0.93, 1.0, uv.y) + smoothstep(0.06, 0.0, uv.y);
+    float edgeY = smoothstep(0.93, 1.0, uv.y) + (1.0 - smoothstep(0.0, 0.06, uv.y));
     vec2 cellUv = fract(uv * vec2(5.0, 9.0) + vec2(0.0, floor(uv.x * 5.0) * 0.5));
     float grid = smoothstep(0.92, 1.0, max(abs(cellUv.x * 2.0 - 1.0), abs(cellUv.y * 2.0 - 1.0)));
     float scanline = 0.5 + 0.5 * sin(uv.y * 160.0 - uTime * 9.0);
-    float sweep = smoothstep(0.08, 0.0, abs(fract(uv.y * 0.6 - uTime * (0.35 + uScan * 1.4)) - 0.5) - 0.42);
-    float crack = uShatter > 0.0 ? smoothstep(0.1, 0.0, abs(h - (uShatter * 1.25 - 0.12))) : 0.0;
+    float sweep = smoothstep(0.42, 0.5, abs(fract(uv.y * 0.6 - uTime * (0.35 + uScan * 1.4)) - 0.5));
+    float crack = uShatter > 0.0 ? (1.0 - smoothstep(0.0, 0.1, abs(h - (uShatter * 1.25 - 0.12)))) : 0.0;
     float a = uAlpha * (0.08 + 0.05 * scanline + 0.55 * edgeX + 0.45 * edgeY + 0.16 * grid + 0.28 * sweep + uScan * 0.1) + crack;
-    vec3 col = uColor * (0.9 + 1.5 * edgeX + 0.7 * sweep + crack * 2.0 + uScan * 0.6);
+    vec3 col = min(uColor * (0.9 + 1.5 * edgeX + 0.7 * sweep + crack * 2.0 + uScan * 0.6), vec3(2.8));
     gl_FragColor = vec4(col, clamp(a, 0.0, 1.0) * (1.0 - uShatter * 0.6));
     #include <fog_fragment>
   }`;
@@ -922,7 +922,7 @@ export class CourseView {
     for (const v of this.gates) {
       const { spec } = v;
       const scanning = this.scanning === spec.index;
-      v.fail = Math.max(0, v.fail - dt * 1.6);
+      v.fail = THREE.MathUtils.clamp(v.fail - Math.max(0, dt) * 1.6, 0, 1);
       if (spec.passed) v.passT += dt; else v.passT = 0;
       const shatter = spec.passed ? Math.min(1, v.passT / 0.6) : 0;
       for (const c of v.curtains) {

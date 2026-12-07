@@ -38,7 +38,7 @@ export function makeSky(): THREE.Mesh {
         col += uWarm * pow(s, 14.0) * 0.45;
         col += vec3(1.0, 0.9, 0.72) * pow(s, 220.0) * 1.6;
         col += vec3(1.0, 0.95, 0.85) * smoothstep(0.9986, 0.9994, s) * 9.0;
-        if (h < 0.0) col = mix(uHorizon, uHorizon * 0.92, smoothstep(0.0, -0.1, h));
+        if (h < 0.0) col = mix(uHorizon, uHorizon * 0.92, smoothstep(0.0, 0.1, -h));
         gl_FragColor = vec4(col * 1.04, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

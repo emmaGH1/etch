@@ -294,6 +294,7 @@ export function renderHUD(root: HTMLElement, controls: HudControls) {
     text(mute, state.muted ? 'SOUND OFF' : 'SOUND ON');
     mute.setAttribute('aria-pressed', String(state.muted));
     portrait.hidden = !portraitVisible;
+    root.classList.toggle('portrait-gated', portraitVisible);
     for (const child of root.children) if (child !== portrait) (child as HTMLElement).inert = portraitVisible;
     touch.hidden = !playing || !state.isTouch || portraitVisible;
     updateToast(state, playing);

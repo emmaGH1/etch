@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = join(dirname(dirname(fileURLToPath(import.meta.url))), 'dist');
@@ -34,6 +35,17 @@ for (const f of files) {
     }
   }
 }
-console.log(`DeWEB §7: ${errors.length ? 'FAIL' : 'PASS'}\nTotal: ${total} bytes · ${files.length} files\nLargest: ${largest ? `${relative(root, largest.f)} (${largest.size} bytes)` : 'none'}\nRelative paths: ${errors.some(e => e.startsWith('Non-relative')) ? 'FAIL' : 'checked'}\nRPC allowlist: https://rpc.xlayer.tech, https://xlayerrpc.okx.com`);
-for (const e of errors) console.error(`FAIL: ${e}`);
+const manifest = files.map(f => {
+  const bytes = readFileSync(f);
+  return { path: relative(root, f).replaceAll('\\', '/'), sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length, chunks: Math.ceil(bytes.length / 24000) };
+}).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+const chunks = manifest.reduce((n, file) => n + file.chunks, 0);
+if (process.argv.includes('--json')) {
+  console.log(JSON.stringify({ pass: !errors.length, totalBytes: total, totalChunks: chunks, manifest, errors }, null, 2));
+} else {
+  console.log(`DeWEB §7: ${errors.length ? 'FAIL' : 'PASS'}\nTotal: ${total} bytes · ${files.length} files\nLargest: ${largest ? `${relative(root, largest.f)} (${largest.size} bytes)` : 'none'}\nRelative paths: ${errors.some(e => e.startsWith('Non-relative')) ? 'FAIL' : 'checked'}\nRPC allowlist: https://rpc.xlayer.tech, https://xlayerrpc.okx.com\n\nTapeKit SHA-256 Publish Manifest\nsha256  bytes  chunks(<=24000B)  relPath`);
+  for (const f of manifest) console.log(`${f.sha256}  ${f.bytes}  ${f.chunks}  ${f.path}`);
+  console.log(`Total SiteRegistry.putFile / appendChunk chunks: ${chunks}`);
+  for (const e of errors) console.error(`FAIL: ${e}`);
+}
 process.exitCode = errors.length ? 1 : 0;

@@ -121,7 +121,6 @@ export class Game {
       },
       setRpcCut: this.setRpcCut, resetRun: this.resetRun,
     };
-    if (!getRpcCut()) void this.selectProcessor('fabx');
   }
 
   private newState(processor: ProcessorMeta, screen: GameHudState['screen']): GameHudState {
@@ -135,7 +134,14 @@ export class Game {
   }
   get hudState(): Readonly<GameHudState> { return this.state; }
   get showPortraitGate() { return this.portraitGate; }
-  setReady() { this.ready = true; }
+  setReady() {
+    if (this.ready) return;
+    this.ready = true;
+    if (!getRpcCut()) {
+      void this.selectProcessor(this.state.processor.id);
+      this.warmRpc();
+    }
+  }
   getState = (): ReturnType<GameQA['getState']> => ({ ...structuredClone(this.state), s: this.s, lateral: this.lateral, speed: this.speed,
     pos: this.position.toArray(), ready: this.ready, relayCharged: this.relayCharged });
 
@@ -212,7 +218,7 @@ export class Game {
     else {
       this.state.processorError = '';
       if (this.state.screen === 'title' && !this.state.processor.isLiveLoaded) void this.selectProcessor(this.state.processor.id);
-      else this.warmRpc();
+      this.warmRpc();
     }
   };
   private warmRpc() {
@@ -220,8 +226,13 @@ export class Game {
     this.nextWarmup = performance.now() + 5500;
     const run = this.state;
     void fetchBlockNumber().then(block => {
-      if (this.state === run && !getRpcCut() && (run.blockNumber ?? 0) <= block) run.blockNumber = block;
-    }, () => { /* Not a proof; a gate will surface any actual verification error. */ });
+      if (this.state === run && !getRpcCut() && (run.blockNumber ?? 0) <= block) {
+        run.blockNumber = block;
+        if (run.screen === 'title' && !run.loadingProcessor && !run.processor.isLiveLoaded && run.processorError) {
+          void this.selectProcessor(run.processor.id);
+        }
+      }
+    }, () => { if (this.state === run && run.blockNumber === null) this.nextWarmup = performance.now() + 1500; });
   }
   setMoveInput = (x: number, y: number) => {
     this.touchX = MathUtils.clamp(x, -1, 1);
@@ -305,7 +316,7 @@ export class Game {
   private shake(amount: number) { this.trauma = Math.min(1, this.trauma + amount); }
 
   update(delta: number, time: number) {
-    const dt = Math.min(delta, 0.1);
+    const dt = Math.max(0, Math.min(delta, 0.1));
     if (this.state.feedbackBanner && this.state.feedbackBanner.expiresAt <= performance.now()) this.state.feedbackBanner = null;
     this.trauma = Math.max(0, this.trauma - dt * 1.85);
     this.squish = MathUtils.damp(this.squish, 1, 10, dt);
@@ -327,6 +338,7 @@ export class Game {
       const upcomingGate = this.track.gates.find(g => !g.passed && g.s >= this.s - 1);
       if (upcomingGate && upcomingGate.s - this.s < 58 && !this.pending && performance.now() >= this.nextWarmup) this.warmRpc();
     }
+    if (this.ready && !getRpcCut() && this.state.blockNumber === null && performance.now() >= this.nextWarmup) this.warmRpc();
     const playing = this.state.screen === 'playing';
     this.state.speedKmh = playing && !this.bounce ? this.speed * this.timeScale * 3.6 : 0;
     this.state.progressPct = this.s / TRACK_LENGTH * 100;

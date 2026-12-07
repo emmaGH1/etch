@@ -227,6 +227,7 @@ async function boot() {
     }
   };
 
+  let hud: ReturnType<typeof renderHUD> | undefined;
   const game = new Game({
     onTrack(next) {
       track = next;
@@ -235,7 +236,10 @@ async function boot() {
       scene.add(course.group);
       resetCamera = true;
     },
-    onEvent: effects,
+    onEvent(event) {
+      effects(event);
+      if (event.type === 'gate-scan' || event.type === 'gate-resolved') hud?.update(game.hudState, game.showPortraitGate);
+    },
     onFrame(rider, time, dt, state: Readonly<GameHudState>) {
       course?.update(rider, time, dt, state);
       hero.group.position.copy(rider.position);
@@ -281,7 +285,7 @@ async function boot() {
     },
   });
   if (import.meta.env.DEV || navigator.webdriver || new URLSearchParams(location.search).get('qa') === '1') window.__GAME_QA__ = game.qa;
-  const hud = renderHUD(document.getElementById('hud')!, game);
+  hud = renderHUD(document.getElementById('hud')!, game);
   const resize = () => {
     game.resize();
     camera.aspect = innerWidth / innerHeight;
@@ -292,21 +296,22 @@ async function boot() {
     renderer.setSize(innerWidth, innerHeight, false);
     composer.setPixelRatio(ratio);
     composer.setSize(innerWidth, innerHeight);
-    hud.update(game.hudState, game.showPortraitGate);
+    hud?.update(game.hudState, game.showPortraitGate);
   };
   addEventListener('resize', resize);
   resize();
   const timer = new THREE.Timer();
   timer.connect(document);
   let nextHud = 0;
-  renderer.setAnimationLoop(now => {
-    timer.update(now);
-    const dt = timer.getDelta(), time = timer.getElapsed();
+  renderer.setAnimationLoop(() => {
+    timer.update();
+    const dt = Math.max(0, Math.min(timer.getDelta(), 0.1)), time = Math.max(0, timer.getElapsed());
     game.update(dt, time);
     sea.uniforms.uTime.value = time;
     composer.render(dt);
+    const now = performance.now();
     if (now >= nextHud) {
-      hud.update(game.hudState, game.showPortraitGate);
+      hud?.update(game.hudState, game.showPortraitGate);
       nextHud = now + 60;
     }
     if (!window.__READY) { game.setReady(); window.__READY = true; document.body.dataset.ready = '1'; }

@@ -66,7 +66,7 @@ async function request(url: string, method: string, params: unknown[], token: nu
   assertOnline(token);
   const id = ++callId, controller = new AbortController();
   activeRequests.add(controller);
-  const timeout = setTimeout(() => controller.abort(), 2300);
+  const timeout = setTimeout(() => controller.abort(), 6500);
   try {
     const response = await fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
