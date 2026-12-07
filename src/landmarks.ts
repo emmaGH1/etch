@@ -17,18 +17,12 @@ import {
   sandTex,
 } from './textures';
 
+import type { CircuitKey } from './types';
+import { AQUEDUCTS, CAUSEWAY, CORE, CORE_STEPS, GATE, GATE_BEAM_Y, GATE_DIR, LAUNCH, MILL, MILL_APRON, REEF, REEF_TIERS, TERMINALS, TERRACE_Y, YARD } from './world';
+export { CORE, GATE, GATE_ACROSS, GATE_DIR, MILL, REEF, TERRACE_Y } from './world';
+
 const V2 = (x: number, y: number) => new THREE.Vector2(x, y);
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-
-export const TERRACE_Y = 1.6;
-export const REEF = V3(-19, 0, -6);
-/** flight direction through the TapeRelay gate (toward the windmill) */
-export const GATE_DIR = V3(0.7, 0, -0.71).normalize();
-export const GATE_ACROSS = V3(-GATE_DIR.z, 0, GATE_DIR.x); // screen-right when looking along GATE_DIR
-export const GATE = REEF.clone().addScaledVector(GATE_DIR, 12.5);
-export const GATE_BEAM_Y = 2.7;
-export const MILL = GATE.clone().addScaledVector(GATE_DIR, 38);
-export const CORE = V3(-2, 0, -90);
 
 // boundary vertex indices of a 6×10-segment plane (7×11 verts), walked as a loop
 const FLAG_LOOP: number[] = (() => {
@@ -45,7 +39,11 @@ export interface Animated {
   flags: { mesh: THREE.Mesh; base: Float32Array; phase: number; border: THREE.LineLoop }[];
   balloon: THREE.Group;
   globe: THREE.ShaderMaterial;
-  update(t: number): void;
+  setBusLit(index: 0 | 1 | 2 | 3, lit: boolean): void;
+  setTerminalLit(zone: CircuitKey | 'yardA', lit: boolean): void;
+  setCoreAwakened(awakened: boolean): void;
+  flashGate(): void;
+  update(t: number, dt: number): void;
 }
 
 function tex(t: THREE.Texture, rx: number, ry: number): THREE.Texture {
@@ -134,7 +132,7 @@ export function palm(h: number, seed: number): THREE.Group {
 }
 
 // ───────────────────────────── bus traces
-function busTrace(pts: THREE.Vector2[], onWater: boolean): THREE.Group {
+function busTrace(pts: THREE.Vector2[], onWater: boolean, signal: THREE.Material = glow(PAL.copper, 1.35)): THREE.Group {
   const g = new THREE.Group();
   if (onWater) {
     const cause = new THREE.Mesh(traceGeometry(pts, 1.7, 0.1), toon({ color: '#efe6d2' }));
@@ -148,11 +146,11 @@ function busTrace(pts: THREE.Vector2[], onWater: boolean): THREE.Group {
   g.add(groove);
   const core = new THREE.Mesh(
     traceGeometry(pts, 0.36, onWater ? 0.135 : TERRACE_Y + 0.022),
-    glow(onWater ? '#ffcf5a' : PAL.copper, onWater ? 2.6 : 2.4),
+    signal,
   );
   g.add(core);
   // vias at bends
-  const viaMat = glow('#fff0b8', 2.6);
+  const viaMat = signal;
   for (let i = 1; i < pts.length - 1; i++) {
     const v = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.05, 20), viaMat);
     v.position.set(pts[i].x, (onWater ? 0.14 : TERRACE_Y + 0.03), pts[i].y);
@@ -165,7 +163,7 @@ function busTrace(pts: THREE.Vector2[], onWater: boolean): THREE.Group {
 }
 
 // ───────────────────────────── 01 Bus Terrace + 04 X Yard
-function terrace(world: THREE.Group, anim: Partial<Animated>) {
+function terrace(world: THREE.Group, anim: Partial<Animated>, signal: THREE.Material) {
   const t = T();
   const conc = (rx: number, ry: number) => toon({ map: tex(t.concrete, rx, ry) });
   const slab = mesh(boxUV(56, 3.2, 42, 8), conc(1, 1), { edges: 40 });
@@ -209,7 +207,7 @@ function terrace(world: THREE.Group, anim: Partial<Animated>) {
   }
 
   // terrace copper bus + side branches
-  world.add(busTrace([V2(-1.5, 44), V2(-1.5, 4.2)], false));
+  world.add(busTrace([V2(-1.5, 44), V2(-1.5, 4.2)], false, signal));
   world.add(busTrace([V2(-9, 40), V2(-9, 30), V2(-5.5, 26.5), V2(-1.5, 26.5)], false));
   world.add(busTrace([V2(5.5, 34), V2(5.5, 30), V2(2, 26.5), V2(-1.5, 26.5)], false));
   world.add(busTrace([V2(-1.5, 12), V2(3.5, 7), V2(3.5, 4.2)], false));
@@ -225,15 +223,15 @@ function terrace(world: THREE.Group, anim: Partial<Animated>) {
 
   // ── X Yard quarter-pipe (built in local space, then angled so the mural faces the terrace)
   const yard = new THREE.Group();
-  yard.position.set(6.5, TERRACE_Y, 7.0);
-  yard.rotation.y = 0.6;
+  yard.position.set(YARD.x, TERRACE_Y, YARD.z);
+  yard.rotation.y = YARD.yaw;
   world.add(yard);
   const x0 = 0,
-    R = 4.4,
+    R = YARD.radius,
     y0 = 0,
     z0 = 0,
-    L = 26,
-    vert = 0.55;
+    L = YARD.length,
+    vert = YARD.coping;
   const arc = (Math.PI * R) / 2;
   const nu = 60,
     nv = 28;
@@ -385,7 +383,7 @@ function terrace(world: THREE.Group, anim: Partial<Animated>) {
 }
 
 // ───────────────────────────── 02 Wafer Reef + TapeRelay gate
-function wafeReef(world: THREE.Group) {
+function waferReef(world: THREE.Group) {
   const t = T();
   const g = new THREE.Group();
   g.position.copy(REEF);
@@ -396,12 +394,7 @@ function wafeReef(world: THREE.Group) {
   g.add(foamRing(11.3, 12.4));
   const tealSide = (circ: number, h: number) => toon({ map: tex(t.teal, circ / 3, h / 3), color: '#c9dcd8' });
   const tealTop = (r: number) => toon({ map: tex(t.teal, r / 2.2, r / 2.2) });
-  const tiers: [number, number, number][] = [
-    [9.0, 1.5, 1.3],
-    [6.2, 1.1, 2.4],
-    [3.8, 0.9, 3.3],
-  ];
-  for (const [r, h, top] of tiers) {
+  for (const [r, h, top] of REEF_TIERS) {
     const geo = new THREE.CylinderGeometry(r, r + 0.35, h, 8);
     const m = mesh(geo, [tealSide(r * 6.3, h), tealTop(r), tealTop(r)] as unknown as THREE.Material, { edges: 30 });
     m.position.y = top - h / 2;
@@ -425,7 +418,8 @@ function wafeReef(world: THREE.Group) {
   // NAND sluice lever (brass) on the top tier
   const brass = toon({ color: '#c9933c', emissive: '#3a2306', emissiveIntensity: 0.3 });
   const lever = new THREE.Group();
-  lever.position.set(0.4, 3.3, 0.6);
+  lever.position.copy(TERMINALS[2]).sub(REEF);
+  lever.position.z -= 2.12;
   lever.rotation.y = 0.6;
   g.add(lever);
   const base = mesh(new THREE.BoxGeometry(2.0, 0.5, 1.3), toon({ color: '#8a5b22' }), { hull: 0.04 });
@@ -441,12 +435,15 @@ function wafeReef(world: THREE.Group) {
   axle.position.y = 1.2;
   lever.add(axle);
   const arm = mesh(new THREE.CylinderGeometry(0.1, 0.12, 2.4, 8), brass, { hull: 0.03 });
-  arm.position.set(0, 2.1, 0.5);
-  arm.rotation.x = 0.45;
-  lever.add(arm);
+  const pivot = new THREE.Group();
+  pivot.position.y = axle.position.y;
+  pivot.rotation.x = 0.45;
+  lever.add(pivot);
+  arm.position.y = 1.05;
+  pivot.add(arm);
   const knob = mesh(new THREE.SphereGeometry(0.3, 14, 10), toon({ color: PAL.terracotta }), { hull: 0.03 });
-  knob.position.set(0, 3.15, 1.04);
-  lever.add(knob);
+  knob.position.y = 2.22;
+  pivot.add(knob);
   const gear = mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.18, 14), brass, { hull: 0.03 });
   gear.rotation.z = Math.PI / 2;
   gear.position.set(0.85, 1.2, 0);
@@ -458,7 +455,8 @@ function wafeReef(world: THREE.Group) {
     tooth.rotation.x = -a;
     lever.add(tooth);
   }
-  const nand = mesh(new THREE.BoxGeometry(0.9, 0.5, 0.06), toon({ color: PAL.obsidian, emissive: PAL.lime, emissiveIntensity: 0.0 }));
+  const nandMat = toon({ color: PAL.obsidian, emissive: PAL.lime, emissiveIntensity: 0.0 });
+  const nand = mesh(new THREE.BoxGeometry(0.9, 0.5, 0.06), nandMat);
   nand.position.set(0, 0.3, 0.68);
   lever.add(nand);
   // palms
@@ -475,9 +473,7 @@ function wafeReef(world: THREE.Group) {
   g.add(p3);
 
   // long concrete launch ramp running up to the TapeRelay gate
-  const LR = 8.6,
-    LH = 2.7,
-    LW = 3.4;
+  const { length: LR, height: LH, width: LW } = LAUNCH;
   const kshape = new THREE.Shape();
   kshape.moveTo(0, -2.2);
   kshape.lineTo(0, 0);
@@ -510,7 +506,7 @@ function wafeReef(world: THREE.Group) {
     kgrp.add(lip);
   }
   kgrp.rotation.y = Math.atan2(-GATE_DIR.z, GATE_DIR.x);
-  kgrp.position.copy(GATE_DIR.clone().multiplyScalar(2.9)).setY(1.3);
+  kgrp.position.copy(GATE_DIR.clone().multiplyScalar(LAUNCH.start)).setY(LAUNCH.base);
   g.add(kgrp);
 
   // TapeRelay gate  <|  |>
@@ -583,6 +579,11 @@ function wafeReef(world: THREE.Group) {
   const pl = new THREE.PointLight(PAL.lime, 5, 9, 2);
   pl.position.y = GATE_BEAM_Y;
   gate.add(pl);
+  const triggerMat = glow(PAL.lime, 1.35, true, 0.68);
+  const trigger = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.045, 7, 52), triggerMat);
+  trigger.position.y = 3.9;
+  gate.add(trigger);
+  return { pivot, nandMat, beam, halo, pl, trigger };
 }
 
 // ───────────────────────────── arch walls (aqueducts)
@@ -608,18 +609,14 @@ function archWall(L: number, H: number, r: number, spring: number, n: number, de
   return g;
 }
 
-function aqueduct(world: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, tiers: number, withBus: boolean) {
+function aqueduct(world: THREE.Group, { from, dir, length: L, tiers, withBus, archCount: n1, pierWidth: pier }: (typeof AQUEDUCTS)[number], signal: THREE.Material) {
   const t = T();
-  const dir = to.clone().sub(from);
-  const L = dir.length();
-  dir.normalize();
   const g = new THREE.Group();
   g.position.copy(from);
   g.rotation.y = Math.atan2(-dir.z, dir.x);
   world.add(g);
   const brick = tex(t.brick, 0.25, 0.25);
   const mat = toon({ map: brick });
-  const n1 = Math.max(2, Math.round(L / 7));
   const H1 = 6.5;
   const w1 = mesh(archWall(L, H1, 2.2, 2.6, n1, 2.2), mat, { edges: 35 });
   w1.position.y = -0.6;
@@ -642,7 +639,7 @@ function aqueduct(world: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, ti
   sc.position.set(L / 2, H1 - 0.6, 0);
   g.add(sc);
   if (withBus) {
-    const ch = new THREE.Mesh(new THREE.BoxGeometry(L, 0.06, 0.5), glow('#ffcf5a', 2.6));
+    const ch = new THREE.Mesh(new THREE.BoxGeometry(L, 0.06, 0.5), signal);
     ch.position.set(L / 2, top + 0.48, 0);
     g.add(ch);
     const ch2 = new THREE.Mesh(new THREE.BoxGeometry(L, 0.04, 1.1), toon({ color: '#5a3416' }));
@@ -650,7 +647,6 @@ function aqueduct(world: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, ti
     g.add(ch2);
   }
   // foam at each pier foot
-  const pier = (L - n1 * 4.4) / (n1 + 1);
   let x = 0;
   for (let i = 0; i <= n1; i++) {
     const f = new THREE.Mesh(new THREE.PlaneGeometry(pier + 0.8, 3.0), toon({ color: '#ffffff', emissive: '#e9fff7', emissiveIntensity: 0.6 }));
@@ -662,7 +658,7 @@ function aqueduct(world: THREE.Group, from: THREE.Vector3, to: THREE.Vector3, ti
 }
 
 // ───────────────────────────── 03 Copper Sails
-function copperSails(world: THREE.Group, anim: Partial<Animated>, shot: number) {
+function copperSails(world: THREE.Group, anim: Partial<Animated>) {
   const t = T();
   const g = new THREE.Group();
   g.position.copy(MILL);
@@ -674,6 +670,10 @@ function copperSails(world: THREE.Group, anim: Partial<Animated>, shot: number) 
   const plinth = mesh(new THREE.CylinderGeometry(6.2, 6.6, 1.6, 16), [toon({ map: tex(t.brick, 10, 0.4) }), toon({ map: tex(t.terra, 3, 3) }), toon({ color: PAL.cream })] as unknown as THREE.Material, { edges: 30 });
   plinth.position.y = 0.8;
   g.add(plinth);
+  const apron = mesh(new THREE.CylinderGeometry(MILL_APRON.radius, MILL_APRON.radius + 0.12, 1.25, 32),
+    [toon({ map: tex(t.brick, 4, 0.4) }), toon({ map: tex(t.terra, 1.5, 1.5) }), toon({ color: PAL.cream })] as unknown as THREE.Material, { edges: 28 });
+  apron.position.set(MILL_APRON.x - MILL.x, MILL_APRON.top - 0.625, MILL_APRON.z - MILL.z);
+  g.add(apron);
   const towerH = 13.5;
   const tower = mesh(new THREE.CylinderGeometry(2.5, 3.5, towerH, 18), [toon({ map: tex(t.brick, 5, 3.4) }), toon({ color: PAL.cream }), toon({ color: PAL.cream })] as unknown as THREE.Material, { edges: 40 });
   tower.position.y = 1.6 + towerH / 2;
@@ -689,9 +689,8 @@ function copperSails(world: THREE.Group, anim: Partial<Animated>, shot: number) 
   const fin = mesh(new THREE.SphereGeometry(0.32, 12, 8), toon({ color: PAL.gold, emissive: '#6a4d10', emissiveIntensity: 0.5 }));
   fin.position.y = 1.6 + towerH + 3.9;
   g.add(fin);
-  // windows + door facing the gate (-GATE_DIR)
-  // shot 2 faces the gate head-on; shot 1 faces between the gate and the terrace camera
-  const face = shot === 2 ? Math.atan2(-GATE_DIR.x, -GATE_DIR.z) : Math.atan2(-0.36, 0.93);
+  // The working face welcomes riders arriving from the TapeRelay.
+  const face = Math.atan2(-GATE_DIR.x, -GATE_DIR.z);
   const winMat = toon({ color: '#2a1d1a' });
   for (const [hgt, ang] of [
     [5.2, 0],
@@ -786,12 +785,7 @@ function fabCore(world: THREE.Group, anim: Partial<Animated>) {
   sand.position.y = -0.25;
   g.add(sand);
   g.add(foamRing(23.3, 24.8, 72));
-  const steps: [number, number, number][] = [
-    [34, 22, 1.2],
-    [27, 16, 2.4],
-    [20.5, 11, 3.6],
-  ];
-  for (const [w, d, top] of steps) {
+  for (const [w, d, top] of CORE_STEPS) {
     const s = mesh(boxUV(w, 1.2, d, 4), toon({ map: tex(t.brick, 1, 1) }), { edges: 40 });
     s.position.y = top - 0.6;
     g.add(s);
@@ -830,12 +824,13 @@ function fabCore(world: THREE.Group, anim: Partial<Animated>) {
   emblem.position.set(0, baseY + Hs - 1.0, front + 0.08);
   g.add(emblem);
   // glowing gold door where the four bus lines terminate
-  const door = new THREE.Mesh(new THREE.ShapeGeometry(archShape(3.6, 3.2), 20), glow('#ffd36b', 2.4));
+  const door = new THREE.Mesh(new THREE.ShapeGeometry(archShape(3.6, 3.2), 20), glow('#ffd36b', 0.45));
   door.position.set(0, baseY + 0.01, front + 0.1);
   g.add(door);
-  // gold bus traces climbing the facade into the globe
+  // Gold bus traces climbing the facade into the globe.
+  const facade = glow('#ffd36b', 0.62);
   for (const sx of [-1, 1]) {
-    const tr = new THREE.Mesh(new THREE.BoxGeometry(0.22, Hs + 4.5, 0.05), glow('#ffd36b', 2.4));
+    const tr = new THREE.Mesh(new THREE.BoxGeometry(0.22, Hs + 4.5, 0.05), facade);
     tr.position.set(sx * (W / 2 - 0.5), baseY + (Hs + 4.5) / 2, front + 0.32);
     g.add(tr);
   }
@@ -854,7 +849,7 @@ function fabCore(world: THREE.Group, anim: Partial<Animated>) {
   }
   // pearlescent TapeOut wafer globe
   const globeMat = new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 } },
+    uniforms: { uTime: { value: 0 }, uAwake: { value: 0 } },
     vertexShader: /* glsl */ `
       varying vec3 vN; varying vec3 vV; varying vec3 vP;
       void main(){
@@ -865,7 +860,7 @@ function fabCore(world: THREE.Group, anim: Partial<Animated>) {
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uTime; varying vec3 vN; varying vec3 vV; varying vec3 vP;
+      uniform float uTime; uniform float uAwake; varying vec3 vN; varying vec3 vV; varying vec3 vP;
       vec3 pal(float t){ return 0.5 + 0.5*cos(6.2831*(t + vec3(0.0,0.33,0.67))); }
       void main(){
         float f = 1.0 - max(dot(normalize(vN), normalize(vV)), 0.0);
@@ -875,14 +870,14 @@ function fabCore(world: THREE.Group, anim: Partial<Animated>) {
         // wafer die grid
         vec2 g = abs(fract(vP.xz*0.9) - 0.5);
         float grid = 1.0 - smoothstep(0.44, 0.48, max(g.x, g.y));
-        float band = smoothstep(0.2, 0.0, abs(vP.y)/4.5 - 0.0);
+        float band = 1.0 - smoothstep(0.0, 0.2, abs(vP.y - sin(uTime * 1.4) * 3.2) / 4.5);
         col = mix(col, vec3(0.85,0.7,0.35), (1.0-grid) * 0.35);
         // soft key light from the left
         float l = 0.65 + 0.35*dot(normalize(vN), normalize(vec3(-0.7,0.6,0.3)));
         col *= l;
         col += vec3(1.0,0.9,0.6) * pow(f, 3.0) * 1.6;
-        col += vec3(0.75,1.0,0.35) * band * 0.0;
-        gl_FragColor = vec4(col * 1.15, 1.0);
+        col += vec3(0.75,1.0,0.35) * uAwake * (0.65 + 1.6 * band);
+        gl_FragColor = vec4(col * (0.72 + 0.48 * uAwake), 1.0);
       }`,
   });
   const globe = new THREE.Mesh(new THREE.SphereGeometry(3.7, 48, 32), globeMat);
@@ -918,6 +913,12 @@ function fabCore(world: THREE.Group, anim: Partial<Animated>) {
     pm.position.set(sx * 15.5, 1.2, -4);
     g.add(pm);
   }
+  const beamMat = glow('#fff1a6', 1.6, true, 0);
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 0.23, 38, 32, 1, true), beamMat);
+  beamMat.side = THREE.DoubleSide;
+  beam.position.set(0, globe.position.y + 21.5, 0);
+  g.add(beam);
+  return { door, globe, halo, facade, beam };
 }
 
 // ───────────────────────────── balloons
@@ -967,24 +968,119 @@ export function balloon(kind: 'xlayer' | 'stripe', scale = 1): THREE.Group {
   return g;
 }
 
-export function buildLandmarks(world: THREE.Group, shot: number): Animated {
+function causeway(world: THREE.Group) {
+  const { from, to, width } = CAUSEWAY;
+  const dx = to.x - from.x, dz = to.z - from.z, rise = to.y - from.y;
+  const length = Math.hypot(dx, dz);
+  const bridge = new THREE.Group();
+  bridge.position.copy(from);
+  bridge.rotation.y = Math.atan2(-dz, dx);
+  const profile = new THREE.Shape().moveTo(0, -0.65).lineTo(length, rise - 0.65).lineTo(length, rise).lineTo(0, 0).closePath();
+  const deck = new THREE.ExtrudeGeometry(profile, { depth: width, bevelEnabled: false });
+  deck.translate(0, 0, -width / 2);
+  bridge.add(mesh(deck, toon({ map: tex(T().concrete, 1 / 8, 1 / 8), color: '#fff2cf' }), { edges: 32 }));
+  const copper = toon({ color: PAL.copper, emissive: '#ab612e', emissiveIntensity: 0.38 });
+  for (const edge of [-width / 2 + 0.16, width / 2 - 0.16]) {
+    const strip = mesh(new THREE.BoxGeometry(Math.hypot(length, rise), 0.08, 0.22), copper, { cast: false });
+    strip.rotation.z = Math.atan2(rise, length);
+    strip.position.set(length / 2, rise / 2 + 0.04, edge);
+    bridge.add(strip);
+  }
+  const chevronMat = toon({ color: '#ab663a' });
+  for (const u of [0.16, 0.34, 0.52, 0.70]) {
+    const marking = new THREE.Group();
+    marking.rotation.z = Math.atan2(rise, length);
+    marking.position.set(u * length, u * rise + 0.018, 0);
+    for (const side of [-1, 1]) {
+      const arm = mesh(new THREE.BoxGeometry(0.14, 0.012, 1.15), chevronMat, { cast: false });
+      arm.position.z = side * 0.47;
+      arm.rotation.y = -side * 0.47;
+      marking.add(arm);
+    }
+    bridge.add(marking);
+  }
+  world.add(bridge);
+}
+
+function makeTerminals(world: THREE.Group) {
+  const tile = padTex();
+  const baseMat = toon({ color: '#433938' });
+  const padMat = toon({ map: tile.map, emissive: '#e2ff9a', emissiveMap: tile.emissive, emissiveIntensity: 0.48 });
+  return ([1, 2, 3, 4, 5, 'yardA'] as const).map(key => {
+    const group = new THREE.Group();
+    group.position.copy(TERMINALS[key]);
+    const crystalMat = glow('#ffd36f', 1.1);
+    const ringMat = glow('#ffdb8b', 1.1, true, 0.8);
+    const base = mesh(new THREE.CylinderGeometry(1.07, 1.19, 0.14, 8), baseMat, { edges: 35 });
+    base.position.y = 0.065;
+    const top = mesh(new THREE.PlaneGeometry(1.4, 1.4), padMat, { cast: false });
+    top.rotation.x = -Math.PI / 2;
+    top.position.y = 0.139;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.27, 0.029, 6, 44), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.19;
+    const crystal = mesh(new THREE.OctahedronGeometry(key === 5 ? 0.49 : 0.32), crystalMat, { cast: false, hull: 0.025 });
+    crystal.scale.y = 1.4;
+    group.add(base, top, ring, crystal);
+    world.add(group);
+    return { key, crystal, ring, lit: false };
+  });
+}
+
+// Fold the low-level copper tracks up the core island's actual stair risers.
+function feedCore(world: THREE.Group, from: THREE.Vector3, doorX: number, signal: THREE.Material) {
+  const points = [from];
+  for (const [, depth, top] of CORE_STEPS) {
+    const edge = CORE.z + depth / 2 + 0.055;
+    const last = points[points.length - 1];
+    points.push(V3(last.x, last.y, edge), V3(last.x, top + 0.065, edge));
+  }
+  points.push(V3(doorX, 3.665, CORE.z + 3.57));
+  const guide = toon({ color: '#503c2e' });
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const d = b.clone().sub(a);
+    if (d.lengthSq() < 0.0001) continue;
+    const substrate = mesh(new THREE.BoxGeometry(0.36, 0.07, d.length() + 0.035), guide, { cast: false });
+    substrate.position.copy(a).lerp(b, 0.5);
+    substrate.quaternion.setFromUnitVectors(V3(0, 0, 1), d.normalize());
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.083, a.distanceTo(b) + 0.033), signal);
+    substrate.add(strip);
+    world.add(substrate);
+  }
+}
+
+export function buildLandmarks(world: THREE.Group): Animated {
   const anim: Partial<Animated> = {};
-  terrace(world, anim);
-  wafeReef(world);
-  copperSails(world, anim, shot);
-  aqueduct(world, MILL.clone().add(V3(-4.2, 0, -5.4)), CORE.clone().add(V3(6.8, 0, 12.5)), 1, true);
-  aqueduct(world, MILL.clone().add(V3(6.0, 0, -3.5)), V3(78, 0, -62), 2, false);
-  fabCore(world, anim);
+  const signals = [0, 1, 2, 3].map(() => toon({ color: '#536962', emissive: '#132923', emissiveIntensity: 0.5 }));
+  const signalOn = glow('#e8e866', 2.65);
+  const signalOff = signals[0].clone();
+  terrace(world, anim, signals[0]);
+  causeway(world);
+  const relay = waferReef(world);
+  copperSails(world, anim);
+  for (const a of AQUEDUCTS) aqueduct(world, a, signals[2]);
+  const core = fabCore(world, anim);
+  const pads = makeTerminals(world);
+  const bus = [
+    { path: [V2(-1.5, 4.2), V2(-1.5, -78.2)], doorX: -2.15, y: 0.15, material: signals[0] },
+    { path: [V2(-12, -14), V2(-4.5, -21.5), V2(-4.5, -78.2)], doorX: -3.45, y: 0.15, material: signals[1] },
+    { path: [V2(4.8, -77.5), V2(0.1, -78.45)], doorX: -1.45, y: 0.15, material: signals[2] },
+    { path: [V2(14.5, 6.5), V2(14.5, -1.5), V2(1.8, -14.5), V2(1.8, -78.2)], doorX: -0.7, y: 0.15, material: signals[3] },
+  ];
+  for (const { path, doorX, y, material } of bus) {
+    world.add(busTrace(path, true, material));
+    const end = path[path.length - 1];
+    feedCore(world, V3(end.x, y, end.y), doorX, material);
+  }
+  const a = AQUEDUCTS[0];
+  const down = mesh(new THREE.BoxGeometry(0.48, a.top, 0.09), signals[2], { cast: false });
+  down.position.copy(a.to).addScaledVector(a.dir, 0.26).setY(a.top / 2);
+  world.add(down);
 
-  // the four bus lines that feed the Fab X Core
-  world.add(busTrace([V2(-1.5, 4.2), V2(-1.5, -78)], true));
-  world.add(busTrace([V2(-12.0, -14.0), V2(-4.5, -21.5), V2(-4.5, -79)], true));
-  world.add(busTrace([V2(14.5, 6.5), V2(14.5, -1.5), V2(1.5, -14.5), V2(1.5, -78)], true));
-
-  // balloons (relay balloon drifts; per-shot placement keeps it in frame)
+  // X marks repeat on the envelope, so the relay balloon reads from every approach.
   const b = balloon('xlayer', 1.25);
-  if (shot === 2) b.position.copy(GATE).addScaledVector(GATE_DIR, 40).addScaledVector(GATE_ACROSS, 17).setY(13);
-  else b.position.set(25, 13.5, -24);
+  b.position.set(25, 13.5, -24);
   world.add(b);
   anim.balloon = b;
   const b2 = balloon('stripe', 0.8);
@@ -997,13 +1093,59 @@ export function buildLandmarks(world: THREE.Group, shot: number): Animated {
   b4.position.set(52, 18, -30);
   world.add(b4);
 
-  const baseY = anim.balloon.position.y;
+  const baseY = b.position.y;
   const full = anim as Animated;
-  full.update = (time: number) => {
+  const lockedColor = new THREE.Color('#ffd36f'), litColor = new THREE.Color(PAL.lime);
+  const doorColor = new THREE.Color('#ffd36b');
+  const relayColor = new THREE.Color('#d8ff8a');
+  let awake = false, charge = 0, flash = 0;
+  full.setBusLit = (index, lit) => {
+    const mat = signals[index];
+    mat.color.copy(lit ? litColor : signalOff.color);
+    mat.emissive.copy(lit ? signalOn.color : signalOff.emissive);
+    mat.emissiveIntensity = lit ? 0.86 : signalOff.emissiveIntensity;
+    full.setTerminalLit((index + 1) as CircuitKey, lit);
+  };
+  full.setTerminalLit = (zone, lit) => {
+    const pad = pads.find(p => p.key === zone);
+    if (pad) pad.lit = lit;
+  };
+  full.setCoreAwakened = value => {
+    awake = value;
+    full.setTerminalLit(5, value);
+  };
+  full.flashGate = () => { flash = 1; };
+  full.update = (time, dt) => {
     full.sails.rotation.z = time * 0.6 + 0.35;
-    full.balloon.position.y = baseY + Math.sin(time * 0.6) * 0.3;
-    full.balloon.rotation.y = time * 0.05 + 0.4;
+    b.position.set(25 + Math.sin(time * 0.12) * 1.4, baseY + Math.sin(time * 0.6) * 0.3, -24 + Math.sin(time * 0.085) * 1.1);
+    b.rotation.y = time * 0.05 + 0.4;
     full.globe.uniforms.uTime.value = time;
+    flash = Math.max(0, flash - dt * 1.8);
+    relay.beam.material.color.copy(relayColor).multiplyScalar(2.35 + 3.5 * flash);
+    relay.halo.material.opacity = 0.25 + 0.55 * flash;
+    relay.pl.intensity = 4 + 18 * flash;
+    relay.trigger.scale.setScalar(1 + 0.07 * Math.sin(time * 3) + flash * 0.35);
+    relay.trigger.material.opacity = 0.48 + 0.48 * flash;
+    const nandOn = pads.some(p => p.key === 2 && p.lit);
+    relay.pivot.rotation.x = THREE.MathUtils.damp(relay.pivot.rotation.x, nandOn ? -0.88 : 0.45, 6, dt);
+    relay.nandMat.emissiveIntensity = nandOn ? 1.6 : 0;
+    for (const [i, pad] of pads.entries()) {
+      const pulse = Math.sin(time * 2.9 + i * 1.38);
+      pad.crystal.position.y = 1.76 + 0.15 * pulse;
+      pad.crystal.rotation.y = time * 1.5 + i;
+      (pad.crystal.material as THREE.MeshBasicMaterial).color.copy(pad.lit ? litColor : lockedColor).multiplyScalar(pad.lit ? 2.05 : 0.92);
+      pad.ring.material.color.copy(pad.lit ? litColor : lockedColor).multiplyScalar(pad.lit ? 2 : 1.15);
+      pad.ring.material.opacity = (pad.lit ? 0.81 : 0.47) + pulse * 0.12;
+      pad.ring.scale.setScalar(1.02 + pulse * 0.07);
+    }
+    charge = THREE.MathUtils.damp(charge, awake ? 1 : 0, 3.2, dt);
+    const corePulse = 0.86 + Math.sin(time * 2.6) * 0.14;
+    full.globe.uniforms.uAwake.value = charge * corePulse;
+    core.door.material.color.copy(doorColor).multiplyScalar(0.45 + 1.5 * charge * corePulse);
+    core.facade.color.copy(doorColor).multiplyScalar(0.62 + 2.1 * charge * corePulse);
+    core.halo.material.opacity = 0.22 + 0.72 * charge * corePulse;
+    core.halo.scale.setScalar(11 + 10 * charge * corePulse);
+    core.beam.material.opacity = 0.43 * charge * corePulse;
     for (const f of full.flags) {
       const pa = f.mesh.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pa.count; i++) {

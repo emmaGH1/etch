@@ -2,18 +2,25 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { toon, glow, hull, ribbon } from './kit';
 import { PAL, rng, toTex } from './textures';
-import { GATE, GATE_DIR, GATE_ACROSS, TERRACE_Y } from './landmarks';
+import type { PlayerState } from './types';
 
-export type HeroOption = 'a' | 'b' | 'c';
+export interface HeroPose {
+  /** Horizontal speed in metres/second; physics owns all values in this pose. */
+  speed: number;
+  leanAngle: number;
+  squashY: number;
+  state: PlayerState;
+  grounded: boolean;
+  boosting: boolean;
+}
 
 export interface Hero {
   group: THREE.Group;
-  pos: THREE.Vector3;
-  update(t: number): void;
+  update(t: number, pose: HeroPose, groundY: number): void;
 }
 
 type V = [number, number, number];
-type Rig = { root: THREE.Group; animate(t: number, action: boolean): void };
+type Rig = { root: THREE.Group; animate(t: number, pose: HeroPose): void };
 const v = (p: V) => new THREE.Vector3(...p);
 const up = new THREE.Vector3(0, 1, 0);
 const ceramic = toon({ color: PAL.cream });
@@ -72,88 +79,6 @@ function mark(parent: THREE.Object3D, pitch: number, xMat: THREE.Material, barMa
   }
 }
 
-function smile(parent: THREE.Object3D, at: V, width: number, rise: number, mat: THREE.Material) {
-  const [x, y, z] = at;
-  const path = new THREE.QuadraticBezierCurve3(v([x - width / 2, y, z]), v([x, y - rise, z + 0.008]), v([x + width / 2, y, z]));
-  return part(parent, new THREE.TubeGeometry(path, 10, 0.011, 5, false), mat, [0, 0, 0], 0);
-}
-
-function blink(t: number, offset = 0) {
-  const p = (t + offset) % 3.7;
-  return 1 - 0.92 * Math.pow(Math.max(0, 1 - Math.abs(p - 1) / 0.16), 2);
-}
-
-function courierBot(): Rig {
-  const root = new THREE.Group();
-  const body = joint(root);
-  orb(body, [0, 0.98, 0.025], [0.49, 0.42, 0.38], ceramic, 0.023);
-  box(body, [0, 0.8, 0.16], [0.69, 0.25, 0.54], 0.12, charcoal);
-  bone(body, [0, 1.25, 0], [0, 1.53, 0], 0.23, 0.19, black);
-
-  // The hip chassis stays in profile; the neck swivels and the pack's near-side panel is canted out.
-  const pack = joint(body, [-0.13, 1.04, -0.42]);
-  pack.rotation.y = Math.PI - 0.34;
-  box(pack, [0, 0, 0], [0.73, 0.76, 0.34], 0.11, charcoal, 0.022);
-  box(pack, [0, 0.025, 0.166], [0.63, 0.52, 0.075], 0.065, black, 0.012);
-  const badge = joint(pack, [-0.007, 0.035, 0.21]);
-  mark(badge, 0.132, lime, lime);
-  box(pack, [0, -0.30, 0.13], [0.35, 0.043, 0.048], 0.015, silver, 0);
-  for (const s of [-1, 1]) {
-    box(pack, [s * 0.33, -0.30, 0.045], [0.09, 0.2, 0.18], 0.03, black);
-  }
-
-  const head = joint(body, [0, 1.92, -0.012]);
-  box(head, [0, 0, 0], [1.46, 0.95, 0.98], 0.285, ceramic, 0.023);
-  box(head, [0, -0.018, 0.385], [1.325, 0.59, 0.34], 0.166, black, 0.015);
-  box(head, [0, -0.016, 0.454], [1.18, 0.482, 0.243], 0.119, glass, 0);
-  const shine = box(head, [-0.32, 0.171, 0.556], [0.30, 0.033, 0.015], 0.015, glassGlint, 0);
-  shine.rotation.z = 0.06;
-  const eyes = [-1, 1].map(s => {
-    const eye = joint(head, [s * 0.254, 0.008, 0.577]);
-    eye.rotation.z = -s * 0.14;
-    box(eye, [0, 0, 0], [0.143, 0.235, 0.034], 0.066, lime, 0);
-    return eye;
-  });
-  smile(head, [0, -0.096, 0.583], 0.112, 0.038, limeDim);
-  for (const s of [-1, 1]) {
-    bone(head, [s * 0.64, -0.058, -0.015], [s * 0.777, -0.058, -0.015], 0.225, 0.184, charcoal);
-    bone(head, [s * 0.777, -0.058, -0.015], [s * 0.793, -0.058, -0.015], 0.12, 0.12, silver, 0);
-    box(head, [s * 0.797, -0.058, -0.015], [0.022, 0.118, 0.06], 0.011, lime, 0);
-  }
-
-  const arms = [-1, 1].map(s => {
-    const arm = joint(body, [s * 0.46, 1.18, 0.03]);
-    orb(arm, [0, 0, 0], [0.16, 0.16, 0.16], black);
-    orb(arm, [s * 0.116, -0.15, 0], [0.169, 0.225, 0.178], ceramic);
-    const elbow = joint(arm, [s * 0.116, -0.33, 0.015]);
-    orb(elbow, [0, 0, 0], [0.114, 0.119, 0.108], black);
-    box(elbow, [s * 0.026, -0.151, 0.045], [0.24, 0.25, 0.27], 0.09, ceramic);
-    box(elbow, [0, -0.21, 0.142], [0.144, 0.064, 0.05], 0.018, charcoal, 0);
-    elbow.rotation.x = -0.46;
-    return arm;
-  });
-  const feet = [-1, 1].map(s => {
-    const foot = joint(body, [s * 0.264, 0.36, s * 0.11 + 0.10]);
-    box(foot, [0, 0.024, 0], [0.408, 0.246, 0.59], 0.106, ceramic, 0.019);
-    box(foot, [0, -0.065, 0], [0.418, 0.122, 0.58], 0.061, black);
-    box(foot, [0, -0.125, -0.012], [0.288, 0.031, 0.394], 0.015, lime, 0);
-    return foot;
-  });
-
-  return { root, animate(t, action) {
-    body.position.y = Math.sin(t * 3.0) * 0.029 + (action ? 0.08 : 0);
-    body.rotation.set(action ? 0.19 : 0.018 + 0.024 * Math.sin(t * 2.1), -2.10 + 0.09 * Math.sin(t * 1.2), (action ? -0.17 : -0.035) + 0.03 * Math.sin(t * 2.5));
-    head.rotation.set(0.065 + 0.045 * Math.sin(t * 2.3), (action ? 0.66 : 1.45) + 0.10 * Math.cos(t * 1.75), 0.07 + 0.024 * Math.sin(t * 3.3));
-    for (const [i, arm] of arms.entries()) {
-      arm.rotation.x = (i ? 1 : -1) * (0.27 + Math.cos(t * 3.0) * 0.25) + (action ? 0.42 : 0);
-      arm.rotation.z = (i ? 1 : -1) * (0.20 + 0.13 * Math.sin(t * 2.0 + i));
-      feet[i].position.y = 0.36 + 0.049 * Math.sin(t * 3 + i * Math.PI);
-      feet[i].rotation.x = 0.08 + 0.13 * Math.sin(t * 3 + i);
-      eyes[i].scale.y = blink(t) * (i === 0 ? 1 : 0.84 + 0.12 * Math.sin(t * 1.4));
-    }
-  } };
-}
-
 /** A ring-built crystal taper with deliberately flat, cut facets. */
 function crystal(rings: [number, number][], sides: number, depth = 1, firstRing = 0) {
   const verts: number[] = [];
@@ -173,71 +98,6 @@ function crystal(rings: [number, number][], sides: number, depth = 1, firstRing 
   geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
   geo.computeVertexNormals();
   return geo;
-}
-
-function sparkCritter(): Rig {
-  const root = new THREE.Group();
-  const spring = joint(root, [0, 0.34, 0]);
-  const core = joint(spring, [0, 0.81, 0]);
-  const gem = toon({ color: '#7dba2e', emissive: '#8de824', emissiveIntensity: 0.31, transparent: true });
-  gem.opacity = 0.87;
-  const shell = toon({ color: '#272a34' });
-  const rings: [number, number][] = [[-0.8, 0], [-0.53, 0.32], [-0.35, 0.52], [0.20, 0.63], [0.44, 0.49], [0.66, 0.375], [0.82, 0]];
-  part(core, crystal(rings.slice(2, 5), 6, 0.91, 2), shell, [0, 0, 0], 0.022);
-  for (const [first, last] of [[0, 3], [4, 7]]) {
-    part(core, crystal(rings.slice(first, last), 6, 0.91, first), gem, [0, 0, 0], 0.015);
-  }
-  const inner = joint(core);
-  part(inner, new THREE.OctahedronGeometry(0.23), glow('#d1ff75', 1.25), [0, 0.495, 0], 0);
-  part(inner, new THREE.OctahedronGeometry(0.18), lime, [0, -0.50, 0], 0);
-  part(core, new THREE.OctahedronGeometry(0.105), gold, [0, -0.385, 0.432], 0).scale.set(0.78, 1.12, 0.32);
-
-  const mask = joint(core, [0, 0.13, 0.50]);
-  box(mask, [0, 0, 0], [1.09, 0.58, 0.33], 0.16, black, 0.022);
-  box(mask, [0, -0.005, 0.105], [0.956, 0.46, 0.178], 0.087, glass, 0);
-  const eyes = [-1, 1].map(s => {
-    const eye = joint(mask, [s * 0.228, 0.034, 0.194]);
-    eye.rotation.z = s * 0.22;
-    box(eye, [0, 0, 0], [0.157, 0.227, 0.028], 0.065, lime, 0);
-    box(eye, [-0.017, 0.046, 0.016], [0.032, 0.041, 0.012], 0.009, glow('#f2ffc6', 1.6), 0);
-    box(mask, [s * 0.353, -0.086, 0.195], [0.077, 0.043, 0.023], 0.015, gold, 0);
-    return eye;
-  });
-  smile(mask, [0, -0.072, 0.197], 0.132, 0.08, lime);
-
-  const wings = [-1, 1].map(s => {
-    const wing = joint(core, [s * 0.82, -0.005, 0.012]);
-    box(wing, [s * 0.065, 0.035, -0.01], [0.37, 0.67, 0.32], 0.06, shell, 0.022);
-    for (const [x, w] of [[-0.083, 0.084], [0.064, 0.052]]) {
-      box(wing, [s * 0.065 + x, 0.066, 0.163], [w, 0.482, 0.045], 0.021, lime, 0);
-    }
-    part(wing, new THREE.OctahedronGeometry(0.112), gold, [s * 0.06, -0.294, 0.015], 0).scale.set(0.64, 1.07, 0.7);
-    return wing;
-  });
-  const aerials = [-1, 1].map(s => {
-    const stem = joint(core, [s * 0.215, 0.58, -0.04]);
-    bone(stem, [0, 0, 0], [s * 0.195, 0.46, 0.02], 0.037, 0.028, charcoal, 0.011, 6);
-    bone(stem, [s * 0.068, 0.41, 0.019], [s * 0.258, 0.235, 0.02], 0.024, 0.024, charcoal, 0.009, 6);
-    part(stem, new THREE.OctahedronGeometry(0.087), lime, [s * 0.195, 0.46, 0.02], 0.012);
-    return stem;
-  });
-
-  return { root, animate(t, action) {
-    const hop = Math.sin(t * 4.4 + 0.4);
-    spring.position.y = 0.36 + 0.095 * hop;
-    spring.scale.set(1 - 0.063 * hop, 1 + 0.077 * hop, 1 - 0.052 * hop);
-    spring.rotation.set(action ? 0.18 : -0.025, (action ? -0.88 : -0.29) + 0.11 * Math.sin(t * 1.9), (action ? -0.28 : 0.075) + 0.055 * Math.sin(t * 3.5));
-    inner.rotation.y = t * 1.2;
-    for (const [i, wing] of wings.entries()) {
-      const s = i ? 1 : -1;
-      wing.position.y = 0.074 * Math.sin(t * 5.3 + i * 1.4);
-      wing.position.x = s * (0.80 + 0.06 * Math.cos(t * 4.4 + i));
-      wing.rotation.set(-0.12 + 0.11 * Math.sin(t * 5 + i), s * 0.30, -s * (0.215 + 0.11 * Math.cos(t * 4.3 + i)));
-      aerials[i].rotation.z = s * 0.13 * Math.sin(t * 5.4 + i * 0.4);
-      aerials[i].rotation.x = 0.12 * Math.cos(t * 5.4 + i);
-      eyes[i].scale.y = blink(t, 0.5) * (i ? 1 : 0.87);
-    }
-  } };
 }
 
 function brushedCopper() {
@@ -383,16 +243,21 @@ function discRider(): Rig {
     box(head, [s * 0.343, -0.014, 0.034], [0.014, 0.089, 0.044], 0.006, lime, 0);
   }
 
-  return { root, animate(t, action) {
-    carve.position.y = 0.35 + 0.025 * Math.sin(t * 3.2) + (action ? 0.06 : 0);
-    carve.rotation.set(action ? 0.09 : 0.018, (action ? -2.59 : -2.25) + 0.12 * Math.sin(t * 1.8), (action ? -0.2 : -0.10) + 0.052 * Math.sin(t * 3.2));
-    torso.rotation.x = 0.26 + 0.085 * Math.cos(t * 3.2);
-    torso.rotation.z = -0.15 + 0.033 * Math.cos(t * 3.2);
-    arms[0].rotation.z = -0.06 - 0.10 * Math.sin(t * 3.2);
-    arms[1].rotation.z = 0.08 + 0.10 * Math.sin(t * 3.2 + 0.5);
-    head.rotation.y = (action ? 1.03 : 1.17) + 0.17 * Math.cos(t * 2.0);
+  return { root, animate(t, pose) {
+    const { speed, leanAngle, squashY, state, grounded, boosting } = pose;
+    const effort = Math.min(speed / 18, 1);
+    const stance = state === 'LOW' ? 0.89 : state === 'HIGH' ? 1.03 : 0.97;
+    const height = squashY * stance;
+    carve.position.y = (grounded ? 0.36 : 0.39) + 0.025 * Math.sin(t * 3.2);
+    carve.rotation.set(0.035 + 0.075 * effort - (grounded ? 0 : 0.11), Math.PI, leanAngle);
+    carve.scale.set(1 + (1 - height) * 0.24, height, 1);
+    torso.rotation.x = 0.22 + 0.14 * effort + 0.045 * Math.cos(t * 3.2);
+    torso.rotation.z = -0.15 + 0.22 * leanAngle + 0.033 * Math.cos(t * 3.2);
+    arms[0].rotation.z = -0.06 - 0.10 * Math.sin(t * 3.2) - (grounded ? 0 : 0.19);
+    arms[1].rotation.z = 0.08 + 0.10 * Math.sin(t * 3.2 + 0.5) + (grounded ? 0 : 0.19);
+    head.rotation.y = 0.18 + leanAngle * 0.75 + 0.14 * Math.cos(t * 2.0);
     head.rotation.x = -0.09 + 0.035 * Math.sin(t * 2.7);
-    scarf(t, action);
+    scarf(t, boosting || effort > 0.65);
   } };
 }
 
@@ -409,70 +274,58 @@ function shadow(parent: THREE.Group, size: number) {
   const mat = new THREE.MeshBasicMaterial({ map: toTex(canvas, { repeat: false }), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
   const plane = part(parent, new THREE.PlaneGeometry(size, size * 0.9), mat, [0, 0.034, 0], 0);
   plane.rotation.x = -Math.PI / 2;
+  return plane;
 }
 
-function wake(parent: THREE.Group, option: HeroOption, action: boolean) {
-  const length = action ? 4.55 : option === 'b' ? 2.7 : 2.15;
-  const count = action ? 27 : option === 'a' ? 10 : 21;
-  const altitude = option === 'b' ? 0.41 : 0.18;
+function wake(parent: THREE.Group) {
+  const length = 3.2;
+  const altitude = 0.31;
   const curves = [-1, 1].map(s => new THREE.CatmullRomCurve3([
     v([s * 0.19, altitude, 0.25]),
-    v([s * 0.22, action ? 0.06 : 0.13, 0.8]),
-    v([s * 0.15, action ? -0.26 : 0.066, length * 0.68]),
-    v([s * 0.06 + (action ? 0.54 : 0), action ? -0.67 : 0.046, length]),
+    v([s * 0.22, 0.22, 0.8]),
+    v([s * 0.15, 0.18, length * 0.68]),
+    v([s * 0.06, 0.12, length]),
   ]));
   for (const [i, curve] of curves.entries()) {
-    parent.add(ribbon(curve, action ? 0.052 : 0.029, i === 0 ? PAL.lime : '#ffb360', { intensity: action ? 1.65 : 1.05, taper: 0.82, segments: 24 }));
+    parent.add(ribbon(curve, 0.043, i === 0 ? PAL.lime : '#ffb360', { intensity: 1.45, taper: 0.82, segments: 24 }));
   }
-  const random = rng(507 + option.charCodeAt(0));
+  const random = rng(606);
   const geo = new THREE.OctahedronGeometry(0.042);
-  const motes = Array.from({ length: count }, (_, i) => ({
+  const motes = Array.from({ length: 18 }, (_, i) => ({
     mesh: part(parent, geo, i % 3 ? lime : gold, [0, 0, 0], 0),
     curve: curves[i % 2], phase: random(), size: 0.62 + random() * 0.66,
     dx: random() - 0.5, dy: random(), spin: 2 + random() * 5,
   }));
-  return (t: number) => {
+  return (t: number, pose: HeroPose) => {
+    parent.visible = pose.speed > 1.1;
+    if (!parent.visible) return;
+    parent.scale.z = 0.15 + Math.min(pose.speed / 20, 1.4);
     for (const m of motes) {
-      const u = (m.phase + t * (action ? 0.72 : 0.44)) % 1;
+      const u = (m.phase + t * 0.65) % 1;
       m.curve.getPoint(u, m.mesh.position);
       m.mesh.position.x += m.dx * (0.11 + u * 0.72);
       m.mesh.position.y += m.dy * (0.08 + 0.17 * u) + 0.055 * Math.sin(u * 13 + m.spin);
       m.mesh.rotation.set(t * m.spin, t * 2 + m.phase * 6, u * 3);
       const fade = Math.min(1, u * 14, (1 - u) * 6) * m.size;
-      m.mesh.scale.set(fade, fade, fade * (action ? 3.2 : 1.55));
+      m.mesh.scale.set(fade, fade, fade * (pose.boosting ? 3 : 1.5));
     }
   };
 }
 
-export function buildHero(shot: number, option: HeroOption): Hero {
-  const action = shot === 2;
-  const pos = action
-    ? GATE.clone().addScaledVector(GATE_DIR, 0.54).addScaledVector(GATE_ACROSS, 0.49).setY(4.25)
-    : new THREE.Vector3(-1.5, TERRACE_Y, 19.0);
+export function buildHero(): Hero {
   const group = new THREE.Group();
-  group.position.copy(pos);
-  const rig = option === 'b' ? sparkCritter() : option === 'c' ? discRider() : courierBot();
-  const stream = joint(group);
-  if (action) {
-    const rear = Math.atan2(-GATE_DIR.x, -GATE_DIR.z);
-    rig.root.rotation.y = rear - 0.24 + (option === 'a' ? 0.40 : 0);
-    stream.rotation.y = rear;
-  } else {
-    shadow(group, option === 'c' ? 2.1 : 1.78);
-  }
+  const rig = discRider();
   group.add(rig.root);
-  const updateWake = wake(stream, option, action);
+  const shadowMesh = shadow(group, 2.1);
+  const updateWake = wake(joint(group));
   return {
-    group, pos,
-    update(t: number) {
-      rig.animate(t, action);
-      if (action) {
-        // A short charge through the gate, framed so all three stay readable in the same shot.
-        const surge = 0.63 * Math.sin((t - 3.4) * 1.9);
-        group.position.copy(pos).addScaledVector(GATE_DIR, surge);
-        group.position.y += surge * 0.29;
-      }
-      updateWake(t);
+    group,
+    update(t, pose, groundY) {
+      rig.animate(t, pose);
+      const altitude = Math.max(0, group.position.y - groundY);
+      shadowMesh.position.y = 0.035 - altitude;
+      shadowMesh.material.opacity = Math.max(0, 1 - altitude * 0.37);
+      updateWake(t, pose);
     },
   };
 }

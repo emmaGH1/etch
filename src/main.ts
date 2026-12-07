@@ -1,7 +1,7 @@
-import '@fontsource/space-grotesk/500.css';
-import '@fontsource/space-grotesk/700.css';
-import '@fontsource/jetbrains-mono/500.css';
-import '@fontsource/jetbrains-mono/700.css';
+import '@fontsource/space-grotesk/latin-500.css';
+import '@fontsource/space-grotesk/latin-700.css';
+import '@fontsource/jetbrains-mono/latin-500.css';
+import '@fontsource/jetbrains-mono/latin-700.css';
 import './style.css';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -10,23 +10,18 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { renderHUD } from './hud';
 import { makeSky, makeCloud, makeSea, makeHills, SUN_DIR, HAZE } from './env';
-import { buildLandmarks, GATE, GATE_DIR, GATE_ACROSS } from './landmarks';
-import { buildHero, type HeroOption } from './hero';
+import { buildLandmarks } from './landmarks';
+import { buildHero } from './hero';
+import { Game, type GameQA } from './game';
 
 declare global {
   interface Window {
     __READY?: boolean;
+    __GAME_QA__?: GameQA;
   }
 }
 
-const params = new URLSearchParams(location.search);
-const shot = params.get('shot') === '2' ? 2 : 1;
-const requestedHero = params.get('hero');
-const option: HeroOption = requestedHero === 'b' || requestedHero === 'c' ? requestedHero : 'a';
-const capture = navigator.webdriver || params.has('freeze');
-
 async function boot() {
-  renderHUD(document.getElementById('hud')!, shot, option, capture ? undefined : params);
   await Promise.all([
     document.fonts.load('700 30px "Space Grotesk"'),
     document.fonts.load('500 16px "Space Grotesk"'),
@@ -35,10 +30,7 @@ async function boot() {
   await document.fonts.ready;
 
   const canvas = document.getElementById('scene') as HTMLCanvasElement;
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
-  const pr = Math.min(window.devicePixelRatio || 1, 2);
-  renderer.setPixelRatio(pr);
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.NeutralToneMapping;
@@ -55,14 +47,10 @@ async function boot() {
   const hemi = new THREE.HemisphereLight('#aab4ff', '#9a7a8e', 1.2);
   scene.add(hemi);
   const sun = new THREE.DirectionalLight('#ffe2b4', 3.7);
-  const focus = shot === 2 ? GATE.clone() : new THREE.Vector3(0, 0, -12);
-  sun.position.copy(focus).addScaledVector(SUN_DIR, 160);
-  sun.target.position.copy(focus);
   scene.add(sun, sun.target);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(4096, 4096);
-  const ext = shot === 2 ? 62 : 72;
-  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext, near: 20, far: 360 });
+  const ext = 36;
+  Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext, near: 85, far: 240 });
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.bias = -0.00025;
   sun.shadow.normalBias = 0.035;
@@ -93,55 +81,69 @@ async function boot() {
 
   const world = new THREE.Group();
   scene.add(world);
-  const anim = buildLandmarks(world, shot);
-  const hero = buildHero(shot, option);
+  const anim = buildLandmarks(world);
+  const hero = buildHero();
   scene.add(hero.group);
+  const game = new Game(camera, hero, anim, canvas);
+  window.__GAME_QA__ = game.qa;
+  const hud = renderHUD(document.getElementById('hud')!, game);
+  const shadowSize = game.hudState.isTouch ? 1536 : 2048;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
 
-  if (shot === 1) {
-    // Lower the eye line so the close, grounded hero has room above the dock.
-    camera.position.set(-0.6, 6.65, 34.5);
-    camera.lookAt(-3.0, 0.5, -20);
-  } else {
-    const h = hero.pos;
-    // See over the ramp lip to the hero, between the pylons and against the Copper Sails.
-    camera.position.copy(h).addScaledVector(GATE_DIR, -10.8).addScaledVector(GATE_ACROSS, -2.3).setY(7.2);
-    const look = h.clone().addScaledVector(GATE_DIR, 22).addScaledVector(GATE_ACROSS, 3.3).setY(4.8);
-    camera.lookAt(look);
-  }
-
-  // post: MSAA HDR target → bloom on emissive (>1) → tone map + sRGB
-  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-  const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
+  // HDR target → bloom on emissive (>1) → tone map + sRGB.
+  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: game.hudState.isTouch ? 0 : 2 });
   const composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), shot === 2 ? 0.26 : 0.36, 0.32, 1.0);
-  composer.addPass(bloom);
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.29, 0.32, 1.0));
   composer.addPass(new OutputPass());
 
   const onResize = () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
+    game.resize();
+    const width = window.innerWidth, height = window.innerHeight;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, game.hudState.isTouch ? 1.5 : 1.75);
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight, false);
-    composer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(width, height, false);
+    composer.setPixelRatio(pixelRatio);
+    composer.setSize(width, height);
+    hud.update(game.hudState, game.showPortraitGate);
   };
   window.addEventListener('resize', onResize);
+  onResize();
 
+  // Quantize in the light's view plane, not world XZ, to avoid creeping shadow edges.
+  const shadowRight = new THREE.Vector3(0, 1, 0).cross(SUN_DIR).normalize();
+  const shadowUp = SUN_DIR.clone().cross(shadowRight).normalize();
+  const focus = new THREE.Vector3();
+  const texel = 2 * ext / shadowSize;
+  const snap = (value: number) => Math.round(value / texel) * texel;
   const timer = new THREE.Timer();
-  const t0 = shot === 1 ? 2.1 : 3.4;
-  let frames = 0;
-  const frame = () => {
-    timer.update();
-    const t = capture ? t0 : t0 + timer.getElapsed();
+  timer.connect(document);
+  let nextHudUpdate = 0;
+  const frame = (now: number) => {
+    timer.update(now);
+    const dt = Math.min(timer.getDelta(), 0.1), t = 2.1 + timer.getElapsed();
+    game.update(dt, t);
+    const p = game.position;
+    focus.copy(SUN_DIR).multiplyScalar(p.dot(SUN_DIR));
+    focus.addScaledVector(shadowRight, snap(p.dot(shadowRight)));
+    focus.addScaledVector(shadowUp, snap(p.dot(shadowUp)));
+    sun.target.position.copy(focus);
+    sun.position.copy(focus).addScaledVector(SUN_DIR, 160);
     sea.uniforms.uTime.value = t;
-    anim.update(t);
-    hero.update(t);
-    composer.render();
-    frames++;
-    if (frames === 3) {
+    anim.update(t, dt);
+    composer.render(dt);
+    if (now >= nextHudUpdate) {
+      hud.update(game.hudState, game.showPortraitGate);
+      nextHudUpdate = now + 65;
+    }
+    if (!window.__READY) {
+      game.setReady();
       window.__READY = true;
       document.body.dataset.ready = '1';
     }
-    if (!capture || frames < 3) requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 }

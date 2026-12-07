@@ -1,0 +1,117 @@
+import type { PlayerState } from './types';
+
+type Sound = 'jump' | 'slam' | 'relay' | 'unlock' | 'fail' | 'core';
+const MIN_GAIN = 0.0001;
+let context: AudioContext | undefined;
+let master: GainNode | undefined;
+let motor: { tone: OscillatorNode; gain: GainNode; filter: BiquadFilterNode } | undefined;
+let noise: AudioBuffer | undefined;
+let muted = false;
+
+export function unlockAudio() {
+  try {
+    if (!context) {
+      const Audio = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Audio) return;
+      context = new Audio();
+      master = context.createGain();
+      master.gain.value = muted ? MIN_GAIN : 0.55;
+      master.connect(context.destination);
+      const tone = context.createOscillator(), gain = context.createGain(), filter = context.createBiquadFilter();
+      tone.type = 'triangle';
+      tone.frequency.value = 54;
+      filter.type = 'lowpass';
+      filter.frequency.value = 210;
+      gain.gain.value = MIN_GAIN;
+      tone.connect(filter).connect(gain).connect(master);
+      tone.start();
+      motor = { tone, gain, filter };
+      noise = context.createBuffer(1, Math.ceil(context.sampleRate * 0.45), context.sampleRate);
+      const data = noise.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    if (context.state === 'suspended') void context.resume().catch(() => {});
+  } catch { /* Audio is optional; unsupported devices can still play. */ }
+}
+export function setMuted(value: boolean) {
+  muted = value;
+  if (context && master) master.gain.setTargetAtTime(muted ? MIN_GAIN : 0.55, context.currentTime, 0.03);
+}
+export function isMuted() { return muted; }
+
+export function updateHoverHum(speed: number, state: PlayerState, active = true) {
+  if (!context || !motor || context.state !== 'running') return;
+  const now = context.currentTime, speedRatio = Math.min(1, speed / 24);
+  const base = state === 'LOW' ? 40 : state === 'HIGH' ? 60 : 78;
+  motor.tone.frequency.setTargetAtTime(base + speedRatio * 37, now, 0.1);
+  motor.filter.frequency.setTargetAtTime(180 + speedRatio * 310, now, 0.1);
+  motor.gain.gain.setTargetAtTime(active ? 0.012 + speedRatio * 0.033 : MIN_GAIN, now, 0.11);
+}
+
+function tone(freq: number, end: number, length: number, volume: number, type: OscillatorType = 'sine', delay = 0, attack = 0.009) {
+  if (!context || !master || context.state === 'closed' || muted) return;
+  const at = context.currentTime + delay;
+  const osc = context.createOscillator(), gain = context.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, at);
+  osc.frequency.exponentialRampToValueAtTime(end, at + length);
+  gain.gain.setValueAtTime(MIN_GAIN, at);
+  gain.gain.exponentialRampToValueAtTime(volume, at + attack);
+  gain.gain.exponentialRampToValueAtTime(MIN_GAIN, at + length);
+  osc.connect(gain).connect(master);
+  osc.start(at);
+  osc.stop(at + length + 0.01);
+}
+function breath(startHz: number, endHz: number, length: number, volume: number, type: BiquadFilterType) {
+  if (!context || !master || !noise || context.state === 'closed' || muted) return;
+  const at = context.currentTime;
+  const src = context.createBufferSource(), filter = context.createBiquadFilter(), gain = context.createGain();
+  src.buffer = noise;
+  filter.type = type;
+  filter.frequency.setValueAtTime(startHz, at);
+  filter.frequency.exponentialRampToValueAtTime(endHz, at + length);
+  gain.gain.setValueAtTime(MIN_GAIN, at);
+  gain.gain.exponentialRampToValueAtTime(volume, at + 0.018);
+  gain.gain.exponentialRampToValueAtTime(MIN_GAIN, at + length);
+  src.connect(filter).connect(gain).connect(master);
+  src.start(at);
+  src.stop(at + length);
+}
+
+export function playMorph(state: PlayerState) {
+  if (state === 'LOW') tone(164, 85, 0.12, 0.10, 'triangle');
+  if (state === 'HIGH') tone(460, 710, 0.11, 0.07, 'triangle');
+  if (state === 'CLOCK') {
+    tone(520, 540, 0.068, 0.07, 'square');
+    tone(760, 780, 0.095, 0.065, 'triangle', 0.06);
+  }
+}
+export function playSound(sound: Sound) {
+  switch (sound) {
+    case 'jump':
+      breath(400, 2550, 0.25, 0.12, 'bandpass');
+      tone(140, 290, 0.19, 0.055, 'sine');
+      break;
+    case 'slam':
+      breath(480, 74, 0.29, 0.20, 'lowpass');
+      tone(100, 31, 0.32, 0.32, 'sine');
+      break;
+    case 'relay':
+      breath(280, 3150, 0.43, 0.12, 'bandpass');
+      tone(270, 850, 0.28, 0.12, 'triangle');
+      tone(880, 950, 0.46, 0.11, 'sine', 0.10);
+      break;
+    case 'unlock':
+      [392, 440, 494, 587, 784].forEach((f, i) => tone(f, f, 0.31, 0.13, 'triangle', i * 0.072));
+      break;
+    case 'fail':
+      tone(107, 75, 0.25, 0.12, 'sawtooth');
+      tone(142, 98, 0.19, 0.06, 'triangle', 0.035);
+      break;
+    case 'core':
+      [196, 293.66, 392, 493.88, 587.33, 783.99].forEach((f, i) => {
+        tone(f, f, 0.82 + i * 0.058, i < 2 ? 0.14 : 0.095, i < 3 ? 'triangle' : 'sine', i * 0.038, 0.075);
+      });
+      break;
+  }
+}
